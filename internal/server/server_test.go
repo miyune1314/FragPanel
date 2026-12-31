@@ -61,3 +61,55 @@ func TestAuthLoginAndMiddleware(t *testing.T) {
 		t.Fatalf("password response was not masked: %#v", response)
 	}
 }
+
+func TestHealthzIsPublicAndReportsVersion(t *testing.T) {
+	app, _, err := New(t.TempDir(), "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := app.Handler()
+
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("health status = %d, want %d", response.Code, http.StatusOK)
+	}
+	if got := response.Header().Get("Content-Type"); !strings.HasPrefix(got, "application/json") {
+		t.Fatalf("health Content-Type = %q, want application/json", got)
+	}
+	var body struct {
+		Status  string `json:"status"`
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode health response: %v", err)
+	}
+	if body.Status != "ok" || body.Version != version {
+		t.Fatalf("health response = %#v, want status ok and version %q", body, version)
+	}
+
+	protected := httptest.NewRecorder()
+	handler.ServeHTTP(protected, httptest.NewRequest(http.MethodGet, "/api/instances", nil))
+	if protected.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated API status = %d, want %d", protected.Code, http.StatusUnauthorized)
+	}
+
+	for _, method := range []string{http.MethodPost, http.MethodHead} {
+		methodNotAllowed := httptest.NewRecorder()
+		handler.ServeHTTP(methodNotAllowed, httptest.NewRequest(method, "/healthz", nil))
+		if methodNotAllowed.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("%s /healthz status = %d, want %d", method, methodNotAllowed.Code, http.StatusMethodNotAllowed)
+		}
+		if got := methodNotAllowed.Header().Get("Allow"); got != http.MethodGet {
+			t.Fatalf("%s /healthz Allow header = %q, want %q", method, got, http.MethodGet)
+		}
+	}
+
+	for _, path := range []string{"/", "/spa-route"} {
+		spa := httptest.NewRecorder()
+		handler.ServeHTTP(spa, httptest.NewRequest(http.MethodGet, path, nil))
+		if spa.Code != http.StatusOK || !strings.HasPrefix(spa.Header().Get("Content-Type"), "text/html") {
+			t.Fatalf("GET %s SPA response = status %d, Content-Type %q", path, spa.Code, spa.Header().Get("Content-Type"))
+		}
+	}
+}
