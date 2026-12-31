@@ -17,6 +17,7 @@ import (
 	"github.com/zakonet/FragPanel/internal/instance"
 	"github.com/zakonet/FragPanel/internal/rcon"
 	"github.com/zakonet/FragPanel/internal/store"
+	"github.com/zakonet/FragPanel/internal/syscheck"
 )
 
 var (
@@ -377,6 +378,12 @@ func (m *Manager) UpdateFiles(id string) (instance.Instance, error) {
 		return instance.Instance{}, ErrConflict
 	}
 	i := m.snapshotLocked(rt)
+	if syscheck.Missing32BitLoader() {
+		err := errors.New(syscheck.Hint32BitLibs)
+		m.appendLocked(rt, "update failed: "+err.Error())
+		m.mu.Unlock()
+		return instance.Instance{}, err
+	}
 	steamcmd := i.SteamCMDPath
 	if steamcmd == "" || steamcmd == "steamcmd" {
 		if info, err := os.Stat(m.managedSteamCMD); m.managedSteamCMD != "" && err == nil && info.Mode().IsRegular() {

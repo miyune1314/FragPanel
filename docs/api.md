@@ -110,8 +110,12 @@ to `index.html`.
 ## SteamCMD management
 
 - `GET /api/steamcmd` →
-  `{"installed": true, "path": "/data/steamcmd/steamcmd.sh", "state": "idle", "message": ""}`
+  `{"installed": true, "path": "/data/steamcmd/steamcmd.sh", "state": "idle", "message": "", "missing32BitLibs": false}`
   `state`: `idle` | `downloading` | `extracting` | `done` | `error`.
+  On Linux/amd64, `missing32BitLibs: true` (with a `hint` install command)
+  means the host lacks the 32-bit dynamic loader SteamCMD needs
+  (`/lib/ld-linux.so.2`); without it SteamCMD exits 127. Instance updates
+  are refused with the same hint until the libraries are installed.
 - `POST /api/steamcmd/install` body `{"dir": ""}` (empty = `<data>/steamcmd`)
   → `202` same shape; downloads the official package for the host OS
   (Linux `steamcmd_linux.tar.gz`, Windows `steamcmd.zip` from

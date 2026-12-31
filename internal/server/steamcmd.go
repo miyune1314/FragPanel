@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/zakonet/FragPanel/internal/syscheck"
 )
 
 const steamCMDDownloadLimit int64 = 100 << 20
@@ -43,6 +45,10 @@ type SteamCMDStatus struct {
 	Path      string `json:"path"`
 	State     string `json:"state"`
 	Message   string `json:"message"`
+	// Missing32BitLibs is true on Linux/amd64 hosts without the 32-bit
+	// dynamic loader SteamCMD needs; Hint says how to install it.
+	Missing32BitLibs bool   `json:"missing32BitLibs"`
+	Hint             string `json:"hint,omitempty"`
 }
 
 func isLocalTestURL(raw string) bool {
@@ -126,7 +132,12 @@ func (s *Server) steamStatus() SteamCMDStatus {
 	if state == "" {
 		state = "idle"
 	}
-	return SteamCMDStatus{Installed: installed, Path: path, State: state, Message: s.steam.message}
+	status := SteamCMDStatus{Installed: installed, Path: path, State: state, Message: s.steam.message}
+	if syscheck.Missing32BitLoader() {
+		status.Missing32BitLibs = true
+		status.Hint = syscheck.Hint32BitLibs
+	}
+	return status
 }
 
 func (s *Server) getSteamCMD(w http.ResponseWriter, _ *http.Request) {
@@ -231,7 +242,11 @@ func (s *Server) runSteamCMDInstall(dir string) {
 		return
 	}
 	s.steam.mu.Lock()
-	s.steam.path, s.steam.state, s.steam.message = binary, "done", "SteamCMD installed"
+	message := "SteamCMD installed"
+	if syscheck.Missing32BitLoader() {
+		message = "SteamCMD installed, but it cannot run yet: " + syscheck.Hint32BitLibs
+	}
+	s.steam.path, s.steam.state, s.steam.message = binary, "done", message
 	s.steam.mu.Unlock()
 	s.manager.SetManagedSteamCMD(binary)
 }

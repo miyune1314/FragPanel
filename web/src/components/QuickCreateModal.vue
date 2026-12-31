@@ -90,7 +90,9 @@ const steamcmdBlocking = computed(
   () =>
     install.value &&
     steamcmdKnown.value &&
-    (!steamcmd.value?.installed || isJobBusy(steamcmd.value.state)),
+    (!steamcmd.value?.installed ||
+      steamcmd.value.missing32BitLibs ||
+      isJobBusy(steamcmd.value.state)),
 )
 
 function validateStep(current: number): string {
@@ -269,7 +271,12 @@ async function onSubmit() {
 
         <template v-if="install">
           <n-alert
-            v-if="steamcmdKnown && steamcmd?.installed && !isJobBusy(steamcmd.state)"
+            v-if="
+              steamcmdKnown &&
+              steamcmd?.installed &&
+              !steamcmd.missing32BitLibs &&
+              !isJobBusy(steamcmd.state)
+            "
             type="success"
             :bordered="false"
           >
@@ -280,7 +287,9 @@ async function onSubmit() {
             <n-alert type="warning" :bordered="false" style="margin-bottom: 12px">
               {{
                 steamcmdKnown
-                  ? '安装 CS2 需要先装好 SteamCMD，装好后即可继续创建。'
+                  ? steamcmd?.missing32BitLibs
+                    ? '服务器缺少 32 位运行库，SteamCMD 跑不起来，按下方提示安装后刷新。'
+                    : '安装 CS2 需要先装好 SteamCMD，装好后即可继续创建。'
                   : '未能确认 SteamCMD 状态；如尚未安装，请先在下方或设置页安装。'
               }}
             </n-alert>

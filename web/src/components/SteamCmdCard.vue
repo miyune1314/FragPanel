@@ -35,13 +35,15 @@ const tagType = computed(() => {
   if (!status.value) return 'default'
   if (busy.value) return 'warning'
   if (status.value.state === 'error') return 'error'
-  return status.value.installed ? 'success' : 'default'
+  if (!status.value.installed) return 'default'
+  return status.value.missing32BitLibs ? 'warning' : 'success'
 })
 
 const tagText = computed(() => {
   if (!status.value) return '未知'
   if (busy.value) return JOB_STATE_LABELS[status.value.state]
-  return status.value.installed ? '已安装' : '未安装'
+  if (!status.value.installed) return '未安装'
+  return status.value.missing32BitLibs ? '已安装 · 缺 32 位库' : '已安装'
 })
 
 function apply(next: SteamCmdStatus) {
@@ -125,6 +127,17 @@ onBeforeUnmount(() => window.clearInterval(timer))
       </n-alert>
       <template v-else-if="status">
         <n-alert
+          v-if="status.missing32BitLibs"
+          type="warning"
+          :bordered="false"
+          style="margin-bottom: 12px"
+        >
+          缺少 32 位运行库，SteamCMD 现在跑不起来（会报 cannot execute / exit
+          127）。请在服务器上执行：
+          <div class="mono hint">{{ status.hint }}</div>
+          装完点右上角「刷新」即可。
+        </n-alert>
+        <n-alert
           v-if="status.state === 'error' && status.message"
           type="error"
           :bordered="false"
@@ -186,6 +199,12 @@ onBeforeUnmount(() => window.clearInterval(timer))
 
 .row > :first-child {
   flex: 0 0 36px;
+}
+
+.hint {
+  margin-top: 6px;
+  font-size: 12px;
+  word-break: break-all;
 }
 
 .path {

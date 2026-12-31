@@ -34,8 +34,11 @@ Environment variables:
 | `FRAGPANEL_PASSWORD` | *(generated, printed once)* | Initial admin password |
 | `FRAGPANEL_DATA` | `./data` | Data directory (instances, password hash) |
 
-You need SteamCMD on the host for install/update, and a Game Server Login
-Token (GSLT) for your server to show up in the server browser.
+SteamCMD can be installed from the panel. On Linux it is a 32-bit binary,
+so the host needs 32-bit libraries — Debian/Ubuntu:
+`sudo apt install -y lib32gcc-s1 lib32stdc++6`. The panel detects this and
+shows the exact command when they are missing. You also need a Game Server
+Login Token (GSLT) for your server to show up in the server browser.
 
 ## Development
 

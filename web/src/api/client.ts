@@ -53,6 +53,9 @@ export interface SteamCmdStatus {
   path: string
   state: JobState
   message: string
+  /** Linux/amd64 host lacks the 32-bit loader SteamCMD needs. */
+  missing32BitLibs?: boolean
+  hint?: string
 }
 
 /** Server auto-setup fields (POST /setup and /quick-create). */
