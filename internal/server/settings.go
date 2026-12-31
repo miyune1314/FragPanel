@@ -78,26 +78,40 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not hash password")
 		return
 	}
-	cookie, err := r.Cookie("fragpanel_session")
-	if err != nil {
+	user, ok := s.requestUser(r)
+	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	s.sessionM.Lock()
-	defer s.sessionM.Unlock()
-	if bcrypt.CompareHashAndPassword(s.hash, []byte(input.Current)) != nil {
+	if bcrypt.CompareHashAndPassword([]byte(user.Hash), []byte(input.Current)) != nil {
 		writeError(w, http.StatusUnauthorized, "invalid current password")
 		return
 	}
-	if err := s.store.SavePasswordHash(newHash); err != nil {
+	s.usersMu.Lock()
+	current, exists := s.users[user.Username]
+	if !exists || current.Hash != user.Hash {
+		s.usersMu.Unlock()
+		writeError(w, http.StatusUnauthorized, "invalid current password")
+		return
+	}
+	updated := current
+	updated.Hash = string(newHash)
+	next := cloneUsers(s.users)
+	next[user.Username] = updated
+	if err := s.store.SaveUsers(userValues(next)); err != nil {
+		s.usersMu.Unlock()
 		writeError(w, http.StatusInternalServerError, "could not save password")
 		return
 	}
-	s.hash = newHash
+	s.users = next
+	s.usersMu.Unlock()
+	cookie, _ := r.Cookie("fragpanel_session")
+	s.sessionM.Lock()
 	for token := range s.sessions {
-		if token != cookie.Value {
+		if entry := s.sessions[token]; entry.username == user.Username && (cookie == nil || token != cookie.Value) {
 			delete(s.sessions, token)
 		}
 	}
+	s.sessionM.Unlock()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

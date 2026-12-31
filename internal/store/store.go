@@ -13,6 +13,46 @@ type Store struct {
 	dir string
 }
 
+type Role string
+
+const (
+	RoleAdmin    Role = "admin"
+	RoleOperator Role = "operator"
+	RoleViewer   Role = "viewer"
+)
+
+func (r Role) Valid() bool {
+	switch r {
+	case RoleAdmin, RoleOperator, RoleViewer:
+		return true
+	default:
+		return false
+	}
+}
+
+func (r Role) AtLeast(required Role) bool {
+	return roleRank(r) >= roleRank(required) && r.Valid() && required.Valid()
+}
+
+func roleRank(r Role) int {
+	switch r {
+	case RoleAdmin:
+		return 3
+	case RoleOperator:
+		return 2
+	case RoleViewer:
+		return 1
+	default:
+		return 0
+	}
+}
+
+type User struct {
+	Username string `json:"username"`
+	Hash     string `json:"hash"`
+	Role     Role   `json:"role"`
+}
+
 type Settings struct {
 	PanelName       string `json:"panelName"`
 	SessionTtlHours int    `json:"sessionTtlHours"`
@@ -123,6 +163,50 @@ func (s *Store) SavePasswordHash(hash []byte) error {
 		return err
 	}
 	return s.writeAtomic("admin.json", data)
+}
+
+func (s *Store) RemovePasswordHash() error {
+	err := os.Remove(filepath.Join(s.dir, "admin.json"))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
+func (s *Store) LoadUsers() ([]User, error) {
+	data, err := os.ReadFile(filepath.Join(s.dir, "users.json"))
+	if err != nil {
+		return nil, err
+	}
+	var users []User
+	if err := json.Unmarshal(data, &users); err != nil {
+		return nil, fmt.Errorf("decode users: %w", err)
+	}
+	seen := make(map[string]struct{}, len(users))
+	for i, user := range users {
+		if user.Username == "" {
+			return nil, fmt.Errorf("user %d has an empty username", i)
+		}
+		if _, ok := seen[user.Username]; ok {
+			return nil, fmt.Errorf("duplicate username %q", user.Username)
+		}
+		seen[user.Username] = struct{}{}
+		if !user.Role.Valid() {
+			return nil, fmt.Errorf("user %q has invalid role %q", user.Username, user.Role)
+		}
+		if user.Hash == "" {
+			return nil, fmt.Errorf("user %q has an empty password hash", user.Username)
+		}
+	}
+	return users, nil
+}
+
+func (s *Store) SaveUsers(users []User) error {
+	data, err := json.MarshalIndent(users, "", "  ")
+	if err != nil {
+		return err
+	}
+	return s.writeAtomic("users.json", data)
 }
 
 func (s *Store) writeAtomic(name string, data []byte) error {

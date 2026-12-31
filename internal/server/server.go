@@ -22,13 +22,17 @@ import (
 	"github.com/zakonet/FragPanel/internal/webui"
 )
 
-type session struct{ expires time.Time }
+type session struct {
+	username string
+	expires  time.Time
+}
 
 type Server struct {
 	manager    *process.Manager
 	store      *store.Store
 	dataDir    string
-	hash       []byte
+	users      map[string]store.User
+	usersMu    sync.RWMutex
 	started    time.Time
 	settings   store.Settings
 	settingsMu sync.RWMutex
@@ -45,26 +49,48 @@ func New(dataDir, initialPassword string) (*Server, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	hash, err := st.LoadPasswordHash()
+	users, err := st.LoadUsers()
 	generated := ""
-	if errors.Is(err, os.ErrNotExist) {
-		if initialPassword == "" {
-			var raw [24]byte
-			if _, err := rand.Read(raw[:]); err != nil {
+	if err == nil {
+		if len(users) == 0 {
+			return nil, "", fmt.Errorf("users file contains no users")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, "", err
+	} else {
+		legacyHash, legacyErr := st.LoadPasswordHash()
+		switch {
+		case legacyErr == nil:
+			users = []store.User{{Username: "admin", Hash: string(legacyHash), Role: store.RoleAdmin}}
+			if err := st.SaveUsers(users); err != nil {
 				return nil, "", err
 			}
-			generated = base64.RawURLEncoding.EncodeToString(raw[:])
-			initialPassword = generated
+			_ = st.RemovePasswordHash()
+		case errors.Is(legacyErr, os.ErrNotExist):
+			if initialPassword == "" {
+				var raw [24]byte
+				if _, err := rand.Read(raw[:]); err != nil {
+					return nil, "", err
+				}
+				generated = base64.RawURLEncoding.EncodeToString(raw[:])
+				initialPassword = generated
+			}
+			hash, err := bcrypt.GenerateFromPassword([]byte(initialPassword), bcrypt.DefaultCost)
+			if err != nil {
+				return nil, "", err
+			}
+			users = []store.User{{Username: "admin", Hash: string(hash), Role: store.RoleAdmin}}
+			if err := st.SaveUsers(users); err != nil {
+				return nil, "", err
+			}
+		default:
+			return nil, "", legacyErr
 		}
-		hash, err = bcrypt.GenerateFromPassword([]byte(initialPassword), bcrypt.DefaultCost)
-		if err != nil {
-			return nil, "", err
-		}
-		if err := st.SavePasswordHash(hash); err != nil {
-			return nil, "", err
-		}
-	} else if err != nil {
-		return nil, "", err
+	}
+
+	userMap := make(map[string]store.User, len(users))
+	for _, user := range users {
+		userMap[user.Username] = user
 	}
 	manager, err := process.NewManager(st)
 	if err != nil {
@@ -88,7 +114,7 @@ func New(dataDir, initialPassword string) (*Server, string, error) {
 	}
 	manager.SetManagedSteamCMD(managedPath)
 	return &Server{
-		manager: manager, store: st, dataDir: st.DataDir(), hash: hash,
+		manager: manager, store: st, dataDir: st.DataDir(), users: userMap,
 		started: time.Now(), settings: settings,
 		sessionTTL: time.Duration(settings.SessionTtlHours) * time.Hour,
 		sessions:   make(map[string]session), steam: &steamCMDManager{path: managedPath, state: "idle"},
@@ -100,37 +126,41 @@ func (s *Server) Handler() http.Handler {
 	api := http.NewServeMux()
 	api.HandleFunc("POST /api/login", s.login)
 	api.HandleFunc("POST /api/logout", s.logout)
-	api.HandleFunc("GET /api/me", s.me)
-	api.HandleFunc("GET /api/system", s.system)
-	api.HandleFunc("GET /api/settings", s.getSettings)
-	api.HandleFunc("PUT /api/settings", s.putSettings)
-	api.HandleFunc("POST /api/settings/password", s.changePassword)
-	api.HandleFunc("GET /api/steamcmd", s.getSteamCMD)
-	api.HandleFunc("POST /api/steamcmd/install", s.installSteamCMD)
-	api.HandleFunc("GET /api/instances", s.listInstances)
-	api.HandleFunc("POST /api/instances", s.createInstance)
-	api.HandleFunc("GET /api/instances/{id}", s.getInstance)
-	api.HandleFunc("PUT /api/instances/{id}", s.updateInstance)
-	api.HandleFunc("DELETE /api/instances/{id}", s.deleteInstance)
-	api.HandleFunc("POST /api/instances/{id}/start", s.startInstance)
-	api.HandleFunc("POST /api/instances/{id}/stop", s.stopInstance)
-	api.HandleFunc("POST /api/instances/{id}/restart", s.restartInstance)
-	api.HandleFunc("POST /api/instances/{id}/update", s.updateFiles)
-	api.HandleFunc("GET /api/instances/{id}/status", s.statusInstance)
-	api.HandleFunc("GET /api/instances/{id}/logs", s.logs)
-	api.HandleFunc("POST /api/instances/{id}/rcon", s.rcon)
-	api.HandleFunc("GET /api/instances/{id}/files", s.listFiles)
-	api.HandleFunc("GET /api/instances/{id}/files/content", s.readFile)
-	api.HandleFunc("PUT /api/instances/{id}/files/content", s.writeFile)
-	api.HandleFunc("POST /api/instances/{id}/setup", s.setupInstance)
-	api.HandleFunc("POST /api/instances/quick-create", s.quickCreateInstance)
-	api.HandleFunc("GET /api/instances/{id}/plugins", s.getPlugins)
-	api.HandleFunc("POST /api/instances/{id}/plugins/metamod/install", s.installMetaMod)
-	api.HandleFunc("POST /api/instances/{id}/plugins/counterstrikesharp/install", s.installCounterStrikeSharp)
-	api.HandleFunc("POST /api/instances/{id}/plugins/upload", s.uploadPlugin)
-	api.HandleFunc("POST /api/instances/{id}/plugins/{name}/enable", s.enablePlugin)
-	api.HandleFunc("POST /api/instances/{id}/plugins/{name}/disable", s.disablePlugin)
-	api.HandleFunc("DELETE /api/instances/{id}/plugins/{name}", s.deletePlugin)
+	api.HandleFunc("GET /api/me", s.requireRole(store.RoleViewer, s.me))
+	api.HandleFunc("GET /api/system", s.requireRole(store.RoleViewer, s.system))
+	api.HandleFunc("GET /api/settings", s.requireRole(store.RoleAdmin, s.getSettings))
+	api.HandleFunc("PUT /api/settings", s.requireRole(store.RoleAdmin, s.putSettings))
+	api.HandleFunc("POST /api/settings/password", s.requireRole(store.RoleViewer, s.changePassword))
+	api.HandleFunc("GET /api/steamcmd", s.requireRole(store.RoleViewer, s.getSteamCMD))
+	api.HandleFunc("POST /api/steamcmd/install", s.requireRole(store.RoleAdmin, s.installSteamCMD))
+	api.HandleFunc("GET /api/instances", s.requireRole(store.RoleViewer, s.listInstances))
+	api.HandleFunc("POST /api/instances", s.requireRole(store.RoleAdmin, s.createInstance))
+	api.HandleFunc("GET /api/instances/{id}", s.requireRole(store.RoleViewer, s.getInstance))
+	api.HandleFunc("PUT /api/instances/{id}", s.requireRole(store.RoleOperator, s.updateInstance))
+	api.HandleFunc("DELETE /api/instances/{id}", s.requireRole(store.RoleAdmin, s.deleteInstance))
+	api.HandleFunc("POST /api/instances/{id}/start", s.requireRole(store.RoleOperator, s.startInstance))
+	api.HandleFunc("POST /api/instances/{id}/stop", s.requireRole(store.RoleOperator, s.stopInstance))
+	api.HandleFunc("POST /api/instances/{id}/restart", s.requireRole(store.RoleOperator, s.restartInstance))
+	api.HandleFunc("POST /api/instances/{id}/update", s.requireRole(store.RoleOperator, s.updateFiles))
+	api.HandleFunc("GET /api/instances/{id}/status", s.requireRole(store.RoleViewer, s.statusInstance))
+	api.HandleFunc("GET /api/instances/{id}/logs", s.requireRole(store.RoleViewer, s.logs))
+	api.HandleFunc("POST /api/instances/{id}/rcon", s.requireRole(store.RoleOperator, s.rcon))
+	api.HandleFunc("GET /api/instances/{id}/files", s.requireRole(store.RoleViewer, s.listFiles))
+	api.HandleFunc("GET /api/instances/{id}/files/content", s.requireRole(store.RoleViewer, s.readFile))
+	api.HandleFunc("PUT /api/instances/{id}/files/content", s.requireRole(store.RoleOperator, s.writeFile))
+	api.HandleFunc("POST /api/instances/{id}/setup", s.requireRole(store.RoleOperator, s.setupInstance))
+	api.HandleFunc("POST /api/instances/quick-create", s.requireRole(store.RoleAdmin, s.quickCreateInstance))
+	api.HandleFunc("GET /api/instances/{id}/plugins", s.requireRole(store.RoleViewer, s.getPlugins))
+	api.HandleFunc("POST /api/instances/{id}/plugins/metamod/install", s.requireRole(store.RoleAdmin, s.installMetaMod))
+	api.HandleFunc("POST /api/instances/{id}/plugins/counterstrikesharp/install", s.requireRole(store.RoleAdmin, s.installCounterStrikeSharp))
+	api.HandleFunc("POST /api/instances/{id}/plugins/upload", s.requireRole(store.RoleAdmin, s.uploadPlugin))
+	api.HandleFunc("POST /api/instances/{id}/plugins/{name}/enable", s.requireRole(store.RoleOperator, s.enablePlugin))
+	api.HandleFunc("POST /api/instances/{id}/plugins/{name}/disable", s.requireRole(store.RoleOperator, s.disablePlugin))
+	api.HandleFunc("DELETE /api/instances/{id}/plugins/{name}", s.requireRole(store.RoleAdmin, s.deletePlugin))
+	api.HandleFunc("GET /api/users", s.requireRole(store.RoleAdmin, s.listUsers))
+	api.HandleFunc("POST /api/users", s.requireRole(store.RoleAdmin, s.createUser))
+	api.HandleFunc("PUT /api/users/{username}", s.requireRole(store.RoleAdmin, s.updateUser))
+	api.HandleFunc("DELETE /api/users/{username}", s.requireRole(store.RoleAdmin, s.deleteUser))
 	spa := webui.Handler()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
@@ -169,24 +199,45 @@ func (s *Server) newToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(raw[:]), nil
 }
 
+var dummyPasswordHash = []byte("$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy")
+
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	var input struct {
+		Username string `json:"username"`
 		Password string `json:"password"`
 	}
 	if err := decodeJSON(r, &input); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	s.sessionM.Lock()
-	if bcrypt.CompareHashAndPassword(s.hash, []byte(input.Password)) != nil {
-		s.sessionM.Unlock()
-		writeError(w, http.StatusUnauthorized, "invalid password")
+	if input.Username == "" {
+		input.Username = "admin"
+	}
+	s.usersMu.RLock()
+	user, ok := s.users[input.Username]
+	s.usersMu.RUnlock()
+	hash := dummyPasswordHash
+	if ok {
+		hash = []byte(user.Hash)
+	}
+	validPassword := bcrypt.CompareHashAndPassword(hash, []byte(input.Password)) == nil
+	if !ok || !validPassword {
+		writeError(w, http.StatusUnauthorized, "invalid username or password")
 		return
 	}
+	s.usersMu.RLock()
+	currentUser, exists := s.users[input.Username]
+	if !exists || currentUser.Hash != user.Hash {
+		s.usersMu.RUnlock()
+		writeError(w, http.StatusUnauthorized, "invalid username or password")
+		return
+	}
+	s.sessionM.Lock()
 	ttl := s.sessionTTL
 	token, err := s.newToken()
 	if err != nil {
 		s.sessionM.Unlock()
+		s.usersMu.RUnlock()
 		writeError(w, http.StatusInternalServerError, "could not create session")
 		return
 	}
@@ -196,31 +247,57 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			delete(s.sessions, existingToken)
 		}
 	}
-	s.sessions[token] = session{expires: expires}
+	s.sessions[token] = session{username: input.Username, expires: expires}
 	s.sessionM.Unlock()
+	s.usersMu.RUnlock()
 	http.SetCookie(w, &http.Cookie{
 		Name: "fragpanel_session", Value: token, Path: "/", HttpOnly: true,
 		SameSite: http.SameSiteLaxMode, Expires: expires, MaxAge: int(ttl.Seconds()),
 	})
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "username": currentUser.Username, "role": currentUser.Role})
 }
 
-func (s *Server) authenticated(r *http.Request) bool {
+func (s *Server) requestUser(r *http.Request) (store.User, bool) {
 	cookie, err := r.Cookie("fragpanel_session")
 	if err != nil || cookie.Value == "" {
-		return false
+		return store.User{}, false
 	}
 	s.sessionM.Lock()
-	defer s.sessionM.Unlock()
 	entry, ok := s.sessions[cookie.Value]
 	if !ok {
-		return false
+		s.sessionM.Unlock()
+		return store.User{}, false
 	}
 	if time.Now().After(entry.expires) {
 		delete(s.sessions, cookie.Value)
-		return false
+		s.sessionM.Unlock()
+		return store.User{}, false
 	}
-	return true
+	s.sessionM.Unlock()
+	s.usersMu.RLock()
+	user, ok := s.users[entry.username]
+	s.usersMu.RUnlock()
+	return user, ok
+}
+
+func (s *Server) authenticated(r *http.Request) bool {
+	_, ok := s.requestUser(r)
+	return ok
+}
+
+func (s *Server) requireRole(minimum store.Role, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		user, ok := s.requestUser(r)
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		if !user.Role.AtLeast(minimum) {
+			writeError(w, http.StatusForbidden, "forbidden")
+			return
+		}
+		next(w, r)
+	}
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
@@ -237,11 +314,12 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
-	if !s.authenticated(r) {
+	user, ok := s.requestUser(r)
+	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"authenticated": true})
+	writeJSON(w, http.StatusOK, map[string]any{"authenticated": true, "username": user.Username, "role": user.Role})
 }
 
 func (s *Server) system(w http.ResponseWriter, r *http.Request) {
