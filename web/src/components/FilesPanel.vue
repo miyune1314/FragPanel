@@ -116,7 +116,7 @@ onMounted(loadList)
           size="small"
           style="padding: 32px 8px"
         />
-        <n-list v-else hoverable clickable bordered>
+        <n-list v-else hoverable clickable bordered class="fp-stagger">
           <n-list-item
             v-for="file in files"
             :key="file.path"

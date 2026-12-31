@@ -178,6 +178,8 @@ async function onSubmit() {
     </n-alert>
 
     <n-form
+      :key="step"
+      class="fp-fade-enter"
       :model="step === 1 ? basic : setup"
       label-placement="left"
       label-width="110"

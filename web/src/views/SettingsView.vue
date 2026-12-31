@@ -131,7 +131,7 @@ onMounted(load)
 
 <template>
   <div>
-    <div class="page-head">
+    <div class="page-head fp-enter">
       <h2 class="page-title">管理后台设置</h2>
     </div>
 
@@ -141,7 +141,7 @@ onMounted(load)
         <n-button size="small" quaternary type="primary" @click="load">重试</n-button>
       </n-alert>
 
-      <div v-else class="settings-stack">
+      <div v-else class="settings-stack fp-stagger">
         <n-card size="small">
           <template #header>面板设置</template>
           <n-form

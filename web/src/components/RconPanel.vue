@@ -24,7 +24,7 @@ let draft = ''
 async function scrollToBottom() {
   await nextTick()
   const el = container.value
-  if (el) el.scrollTop = el.scrollHeight
+  if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
 }
 
 async function send(raw?: string) {
@@ -143,6 +143,11 @@ function onKeydown(event: KeyboardEvent) {
 
 .rcon-entry {
   margin-bottom: 10px;
+  padding: 2px 4px;
+  margin-left: -4px;
+  margin-right: -4px;
+  border-radius: 3px;
+  animation: fp-line-in 600ms var(--fp-ease-out) both;
 }
 
 .rcon-command {
