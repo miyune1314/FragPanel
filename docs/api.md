@@ -5,18 +5,56 @@ Errors: `{"error": "message"}` with a suitable HTTP status code.
 
 ## Auth
 
-Single administrator. Session cookie `fragpanel_session` (HttpOnly, SameSite=Lax).
+Users have one of three roles: `admin` > `operator` > `viewer`. The session
+cookie is `fragpanel_session` (HttpOnly, SameSite=Lax).
 
-- `POST /api/login` body `{"password": "..."}` → `200 {"ok": true}` + Set-Cookie.
-  Wrong password → `401 {"error": "invalid password"}`.
+- `POST /api/login` body `{"username": "admin", "password": "..."}` →
+  `200 {"ok": true, "username": "admin", "role": "admin"}` + Set-Cookie.
+  Username is optional and defaults to `admin` for existing clients. Unknown
+  usernames and wrong passwords both return
+  `401 {"error": "invalid username or password"}`.
 - `POST /api/logout` → `200 {"ok": true}`, clears cookie.
-- `GET /api/me` → `200 {"authenticated": true}` or `401`.
+- `GET /api/me` → `200 {"authenticated": true, "username": "admin",
+  "role": "admin"}` or `401`.
 
-Every other `/api/*` endpoint requires a valid session, otherwise `401`.
+Requests without a valid session return `401`. A valid session without the
+required role returns `403 {"error": "forbidden"}`. Roles are looked up for
+each request, so role changes and user deletion apply to existing sessions.
 
-The admin password comes from the `FRAGPANEL_PASSWORD` environment variable on
-first run and is stored hashed (bcrypt) in the data directory. If unset on
-first run, a random password is generated and printed to stdout once.
+On first run, `FRAGPANEL_PASSWORD` seeds the initial `admin` password. If unset,
+a random password is generated and printed to stdout once. Later changes to
+that environment variable do not replace stored users. Existing `admin.json`
+data migrates to an `admin` user in `users.json` at startup.
+
+## Users
+
+Admin only. Passwords are stored as bcrypt hashes and are never returned by the
+API. Usernames are case-sensitive and must be 1–32 characters from
+`A-Z`, `a-z`, `0-9`, `_`, `.`, or `-`. Passwords must be 6–72 bytes.
+
+- `GET /api/users` → `{"users": [{"username": "admin", "role": "admin"}]}`
+  sorted by username.
+- `POST /api/users` body `{"username": "operator1", "password": "...",
+  "role": "operator"}` → `201 {"username": "operator1", "role": "operator"}`.
+  Invalid input returns `400`; an existing username returns `409`.
+- `PUT /api/users/{username}` accepts optional `role` and `password` fields
+  (at least one required) → `{"username": "...", "role": "..."}`. Invalid
+  input returns `400`, an unknown user returns `404`, and demoting the last
+  admin returns `409`. Resetting a password invalidates that user's other
+  sessions; when resetting your own password, the current session stays valid.
+- `DELETE /api/users/{username}` → `{"ok": true}`. Unknown users return `404`;
+  deleting yourself or the last admin returns `409`. Deleted users' sessions
+  are invalidated.
+
+### Role matrix
+
+| Role | Endpoints |
+| --- | --- |
+| Viewer | `GET /api/system`, `GET /api/steamcmd`, `GET /api/instances`, `GET /api/instances/{id}`, `GET .../status`, `GET .../logs`, `GET .../files`, `GET .../files/content`, `GET .../plugins`, `GET /api/me`, `POST /api/settings/password` (own password) |
+| Operator | Viewer endpoints plus `POST .../start`, `POST .../stop`, `POST .../restart`, `POST .../update`, `POST .../rcon`, `PUT .../files/content`, `PUT /api/instances/{id}`, `POST .../setup`, `POST .../plugins/{name}/enable`, `POST .../plugins/{name}/disable` |
+| Admin | Operator endpoints plus `GET /api/settings`, `PUT /api/settings`, `POST /api/steamcmd/install`, `POST /api/instances`, `DELETE /api/instances/{id}`, `POST /api/instances/quick-create`, `POST .../plugins/metamod/install`, `POST .../plugins/counterstrikesharp/install`, `POST .../plugins/upload`, `DELETE .../plugins/{name}`, and all `/api/users*` endpoints |
+
+Each role includes the endpoints listed for roles below it.
 
 ## System
 
@@ -60,16 +98,16 @@ Instance object:
 Endpoints:
 
 - `GET /api/instances` → `{"instances": [Instance, ...]}`
-- `POST /api/instances` body: name, dir, port, rconPassword, gslt,
+- `POST /api/instances` (admin) body: name, dir, port, rconPassword, gslt,
   executable, args, steamcmdPath (only name/dir required) → `201 Instance`
 - `GET /api/instances/{id}` → `Instance`
-- `PUT /api/instances/{id}` same body as create → `Instance`
-- `DELETE /api/instances/{id}` → `{"ok": true}` (must be stopped)
-- `POST /api/instances/{id}/start` → `Instance`
-- `POST /api/instances/{id}/stop` → `Instance` (graceful: RCON `quit` if
+- `PUT /api/instances/{id}` (operator+) same body as create → `Instance`
+- `DELETE /api/instances/{id}` (admin) → `{"ok": true}` (must be stopped)
+- `POST /api/instances/{id}/start` (operator+) → `Instance`
+- `POST /api/instances/{id}/stop` (operator+) → `Instance` (graceful: RCON `quit` if
   possible, then SIGTERM, then SIGKILL after a grace period)
-- `POST /api/instances/{id}/restart` → `Instance`
-- `POST /api/instances/{id}/update` → `Instance` (runs SteamCMD
+- `POST /api/instances/{id}/restart` (operator+) → `Instance`
+- `POST /api/instances/{id}/update` (operator+) → `Instance` (runs SteamCMD
   `+login anonymous +force_install_dir <dir> +app_update 730 validate +quit`,
   output streamed to the instance log; status `updating` meanwhile)
 - `GET /api/instances/{id}/status` → `Instance` with players/map refreshed
@@ -84,7 +122,7 @@ Endpoints:
 
 ## RCON console
 
-- `POST /api/instances/{id}/rcon` body `{"command": "status"}` →
+- `POST /api/instances/{id}/rcon` (operator+) body `{"command": "status"}` →
   `{"output": "..."}`. `409` when the instance is not running,
   `502` when RCON cannot be reached.
 
@@ -99,7 +137,7 @@ it (no `..`, no absolute paths). Only text files up to 1 MiB.
   otherwise under the instance root (depth-limited).
 - `GET /api/instances/{id}/files/content?path=...` →
   `{"path": "...", "content": "..."}`
-- `PUT /api/instances/{id}/files/content` body `{"path": "...", "content": "..."}`
+- `PUT /api/instances/{id}/files/content` (operator+) body `{"path": "...", "content": "..."}`
   → `{"ok": true}`
 
 ## Static frontend
@@ -116,7 +154,7 @@ to `index.html`.
   means the host lacks the 32-bit dynamic loader SteamCMD needs
   (`/lib/ld-linux.so.2`); without it SteamCMD exits 127. Instance updates
   are refused with the same hint until the libraries are installed.
-- `POST /api/steamcmd/install` body `{"dir": ""}` (empty = `<data>/steamcmd`)
+- `POST /api/steamcmd/install` (admin) body `{"dir": ""}` (empty = `<data>/steamcmd`)
   → `202` same shape; downloads the official package for the host OS
   (Linux `steamcmd_linux.tar.gz`, Windows `steamcmd.zip` from
   `steamcdn-a.akamaihd.net/client/installer/`), extracts it, marks the
@@ -126,7 +164,7 @@ to `index.html`.
 
 ## Server auto-setup
 
-- `POST /api/instances/{id}/setup` body:
+- `POST /api/instances/{id}/setup` (operator+) body:
   `{"hostname": "...", "map": "de_dust2", "maxPlayers": 10, "gslt": "...",
     "rconPassword": "...", "serverPassword": "", "gameType": 0, "gameMode": 1}`
   Generates `game/csgo/cfg/server.cfg` and `autoexec.cfg` (creating dirs),
@@ -134,20 +172,20 @@ to `index.html`.
   `-dedicated -port <port> +game_type <t> +game_mode <m> +map <map>`
   plus `+sv_setsteamaccount` / `-usercon +rcon_password` when set.
   → updated `Instance`.
-- `POST /api/instances/quick-create` body: create fields plus the setup
+- `POST /api/instances/quick-create` (admin) body: create fields plus the setup
   fields plus `{"install": true}` → `201 Instance`. Creates the instance,
   runs setup, and when `install` is true kicks off the SteamCMD update
   (status `updating`) in the background.
 
 ## Panel settings (admin backend)
 
-- `GET /api/settings` →
+- `GET /api/settings` (admin) →
   `{"panelName": "FragPanel", "sessionTtlHours": 168, "version": "0.1.0",
     "dataDir": "./data"}`
-- `PUT /api/settings` body `{"panelName": "...", "sessionTtlHours": 168}`
+- `PUT /api/settings` (admin) body `{"panelName": "...", "sessionTtlHours": 168}`
   → same shape. Persisted in the data directory. Session TTL applies to
   new logins. `GET /api/system` also returns `panelName`.
-- `POST /api/settings/password` body `{"current": "...", "new": "..."}`
+- `POST /api/settings/password` (viewer+) body `{"current": "...", "new": "..."}`
   → `{"ok": true}`; `401` when current is wrong, `400` when new < 6 chars.
 
 ## Plugins (MetaMod / CounterStrikeSharp)
@@ -165,18 +203,18 @@ Per instance, under `<dir>/game/csgo/addons/`.
   ```
   Plugins are directories under `addons/counterstrikesharp/plugins/`;
   disabled ones live under `plugins/disabled/`.
-- `POST /api/instances/{id}/plugins/metamod/install` → `202` plugins shape.
+- `POST /api/instances/{id}/plugins/metamod/install` (admin) → `202` plugins shape.
   Downloads the latest MetaMod:Source 2.0 dev build for the host OS,
   extracts into `game/csgo/`, and patches `game/csgo/gameinfo.gi`
   SearchPaths with `Game csgo/addons/metamod` when missing.
-- `POST /api/instances/{id}/plugins/counterstrikesharp/install` → `202`.
+- `POST /api/instances/{id}/plugins/counterstrikesharp/install` (admin) → `202`.
   Downloads the latest `counterstrikesharp-with-runtime-<os>` asset from
   GitHub releases of `roflmuffin/CounterStrikeSharp`, extracts into
   `game/csgo/`. Requires MetaMod (install it first; `409` otherwise).
-- `POST /api/instances/{id}/plugins/{name}/enable` / `/disable`
+- `POST /api/instances/{id}/plugins/{name}/enable` / `/disable` (operator+)
   → plugins shape (moves the directory).
-- `DELETE /api/instances/{id}/plugins/{name}` → plugins shape.
-- `POST /api/instances/{id}/plugins/upload` multipart form field `file`
+- `DELETE /api/instances/{id}/plugins/{name}` (admin) → plugins shape.
+- `POST /api/instances/{id}/plugins/upload` (admin) multipart form field `file`
   (a `.zip`): extracts into `addons/counterstrikesharp/plugins/`
   with zip-slip protection → plugins shape.
 
