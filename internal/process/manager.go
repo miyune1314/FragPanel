@@ -23,7 +23,10 @@ import (
 var (
 	ErrNotFound = errors.New("instance not found")
 	ErrConflict = errors.New("instance is not in a compatible state")
+	freeBytes   = syscheck.FreeBytes
 )
+
+const firstInstallMinFreeBytes uint64 = 20 << 30
 
 type LogLine struct {
 	TS   int64  `json:"ts"`
@@ -255,6 +258,23 @@ func executable(i instance.Instance) (string, error) {
 	return "", errors.New("no CS2 executable found in instance directory")
 }
 
+func nearestExistingPath(path string) (string, bool) {
+	candidate, err := filepath.Abs(path)
+	if err != nil {
+		return "", false
+	}
+	for {
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate, true
+		}
+		parent := filepath.Dir(candidate)
+		if parent == candidate {
+			return "", false
+		}
+		candidate = parent
+	}
+}
+
 func (m *Manager) Start(id string) (instance.Instance, error) {
 	m.mu.Lock()
 	rt := m.items[id]
@@ -378,6 +398,24 @@ func (m *Manager) UpdateFiles(id string) (instance.Instance, error) {
 		return instance.Instance{}, ErrConflict
 	}
 	i := m.snapshotLocked(rt)
+	if _, err := executable(i); err != nil {
+		if path, ok := nearestExistingPath(i.Dir); ok {
+			available, known := freeBytes(path)
+			if known && available < firstInstallMinFreeBytes {
+				freeGB := float64(available) / float64(uint64(1)<<30)
+				err := fmt.Errorf("only %.1f GB free on disk; at least 20 GB free is required for a first install. Clean the disk or move the instance directory", freeGB)
+				m.appendLocked(rt, "update failed: "+err.Error())
+				m.mu.Unlock()
+				return instance.Instance{}, err
+			}
+		}
+	}
+	if err := os.MkdirAll(i.Dir, 0750); err != nil {
+		err := fmt.Errorf("cannot create instance directory %q for update: %w", i.Dir, err)
+		m.appendLocked(rt, "update failed: "+err.Error())
+		m.mu.Unlock()
+		return instance.Instance{}, err
+	}
 	if syscheck.Missing32BitLoader() {
 		err := errors.New(syscheck.Hint32BitLibs)
 		m.appendLocked(rt, "update failed: "+err.Error())
