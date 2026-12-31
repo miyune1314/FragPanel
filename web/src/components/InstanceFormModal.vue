@@ -141,7 +141,7 @@ async function onSave() {
         <n-input
           v-model:value="model.dir"
           class="mono"
-          placeholder="/srv/cs2/match-1"
+          placeholder="/var/lib/fragpanel/match-1"
         />
       </n-form-item>
       <n-form-item label="端口" path="port">

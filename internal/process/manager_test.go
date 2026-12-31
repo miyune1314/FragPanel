@@ -198,20 +198,29 @@ func TestUpdateFilesInstalledGameSkipsDiskCheck(t *testing.T) {
 		t.Fatalf("installed game was blocked by disk space: %v", err)
 	}
 	if err == nil {
-		deadline := time.Now().Add(2 * time.Second)
-		for {
-			current, getErr := manager.Get(item.ID)
-			if getErr != nil {
-				t.Fatal(getErr)
-			}
-			if current.Status == "stopped" {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("fake SteamCMD process did not finish")
-			}
-			time.Sleep(10 * time.Millisecond)
+		waitForUpdateStopped(t, manager, item.ID)
+	}
+}
+
+// waitForUpdateStopped blocks until the asynchronous update process has
+// finished and persisted its final state. Tests that start an update must
+// wait for this before returning, otherwise the update goroutine can still
+// be writing to the store while t.TempDir cleanup removes it.
+func waitForUpdateStopped(t *testing.T, manager *Manager, id string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		current, err := manager.Get(id)
+		if err != nil {
+			t.Fatal(err)
 		}
+		if current.Status == "stopped" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("fake SteamCMD process did not finish")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -241,5 +250,8 @@ func TestUpdateFilesUnknownDiskSpaceDoesNotBlockFreshInstall(t *testing.T) {
 	}
 	if err != nil && (strings.Contains(strings.ToLower(err.Error()), "disk") || strings.Contains(strings.ToLower(err.Error()), "space")) {
 		t.Fatalf("unknown free space blocked the update: %v", err)
+	}
+	if err == nil {
+		waitForUpdateStopped(t, manager, item.ID)
 	}
 }

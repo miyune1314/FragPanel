@@ -195,7 +195,7 @@ async function onSubmit() {
           <n-input
             v-model:value="basic.dir"
             class="mono"
-            placeholder="/srv/cs2/match-1"
+            placeholder="/var/lib/fragpanel/match-1"
           />
         </n-form-item>
         <n-form-item label="端口" path="port">

@@ -411,7 +411,7 @@ func (m *Manager) UpdateFiles(id string) (instance.Instance, error) {
 		}
 	}
 	if err := os.MkdirAll(i.Dir, 0750); err != nil {
-		err := fmt.Errorf("cannot create instance directory %q for update: %w", i.Dir, err)
+		err := fmt.Errorf("cannot prepare instance directory %q: the panel process cannot write there. Use a directory under the panel data directory (e.g. /var/lib/fragpanel/<name> for the systemd install), or for a directory elsewhere, chown it to the service user and add a systemd ReadWritePaths drop-in (systemctl edit fragpanel), then restart: %w", i.Dir, err)
 		m.appendLocked(rt, "update failed: "+err.Error())
 		m.mu.Unlock()
 		return instance.Instance{}, err
