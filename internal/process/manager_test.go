@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	runtimepkg "runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -79,5 +80,166 @@ func TestStartStopLifecycle(t *testing.T) {
 	}
 	if stopped.Status != "stopped" || stopped.PID != 0 || stopped.StartedAt != nil {
 		t.Fatalf("unexpected stop response: %#v", stopped)
+	}
+}
+
+func newUpdateTestManager(t *testing.T, dir, steamCMD string) (*Manager, instance.Instance) {
+	t.Helper()
+	st, err := store.New(filepath.Join(t.TempDir(), "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := NewManager(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := manager.Create(instance.Instance{Name: "update test", Dir: dir, SteamCMDPath: steamCMD})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return manager, item
+}
+
+func fakeSteamCMD(t *testing.T, root string) string {
+	t.Helper()
+	if runtimepkg.GOOS == "windows" {
+		t.Skip("uses a POSIX shell executable")
+	}
+	path := filepath.Join(root, "steamcmd.sh")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestUpdateFilesFreshInstallRejectsLowDiskSpace(t *testing.T) {
+	root := t.TempDir()
+	existingDir := filepath.Join(root, "existing")
+	if err := os.MkdirAll(existingDir, 0750); err != nil {
+		t.Fatal(err)
+	}
+	instanceDir := filepath.Join(existingDir, "not-created", "instance")
+	manager, item := newUpdateTestManager(t, instanceDir, "steamcmd")
+
+	oldFreeBytes := freeBytes
+	t.Cleanup(func() { freeBytes = oldFreeBytes })
+	var checkedPath string
+	freeBytes = func(path string) (uint64, bool) {
+		checkedPath = path
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("free space was checked on a missing path %q: %v", path, err)
+		}
+		return firstInstallMinFreeBytes - 1, true
+	}
+
+	_, err := manager.UpdateFiles(item.ID)
+	if err == nil {
+		t.Fatal("UpdateFiles succeeded with less than 20 GiB free")
+	}
+	message := strings.ToLower(err.Error())
+	if !strings.Contains(message, "disk") || !strings.Contains(message, "20 gb") || !strings.Contains(message, "clean the disk") || !strings.Contains(message, "move the instance directory") {
+		t.Fatalf("unexpected low disk error: %v", err)
+	}
+	if checkedPath != existingDir {
+		t.Fatalf("free space checked at %q, want nearest existing ancestor %q", checkedPath, existingDir)
+	}
+	if _, statErr := os.Stat(instanceDir); !os.IsNotExist(statErr) {
+		t.Fatalf("instance directory was created before preflight passed: stat error = %v", statErr)
+	}
+	current, getErr := manager.Get(item.ID)
+	if getErr != nil {
+		t.Fatal(getErr)
+	}
+	if current.Status != "stopped" {
+		t.Fatalf("status after rejected update = %q, want stopped", current.Status)
+	}
+	lines, updates, subErr := manager.Subscribe(item.ID, 10)
+	if subErr != nil {
+		t.Fatal(subErr)
+	}
+	defer manager.Unsubscribe(item.ID, updates)
+	logged := false
+	for _, line := range lines {
+		if strings.Contains(strings.ToLower(line.Line), "20 gb") {
+			logged = true
+			break
+		}
+	}
+	if !logged {
+		t.Fatal("expected the low disk error to be appended to the instance log")
+	}
+}
+
+func TestUpdateFilesInstalledGameSkipsDiskCheck(t *testing.T) {
+	root := t.TempDir()
+	instanceDir := filepath.Join(root, "instance")
+	if err := os.MkdirAll(instanceDir, 0750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(instanceDir, "cs2"), []byte("installed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	steamCMD := fakeSteamCMD(t, root)
+	manager, item := newUpdateTestManager(t, instanceDir, steamCMD)
+
+	oldFreeBytes := freeBytes
+	t.Cleanup(func() { freeBytes = oldFreeBytes })
+	called := false
+	freeBytes = func(string) (uint64, bool) {
+		called = true
+		return 0, true
+	}
+
+	_, err := manager.UpdateFiles(item.ID)
+	if called {
+		t.Fatal("free space was checked for an installed game")
+	}
+	if err != nil && (strings.Contains(strings.ToLower(err.Error()), "disk") || strings.Contains(strings.ToLower(err.Error()), "space")) {
+		t.Fatalf("installed game was blocked by disk space: %v", err)
+	}
+	if err == nil {
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			current, getErr := manager.Get(item.ID)
+			if getErr != nil {
+				t.Fatal(getErr)
+			}
+			if current.Status == "stopped" {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("fake SteamCMD process did not finish")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+}
+
+func TestUpdateFilesUnknownDiskSpaceDoesNotBlockFreshInstall(t *testing.T) {
+	root := t.TempDir()
+	instanceDir := filepath.Join(root, "instance")
+	steamCMD := fakeSteamCMD(t, root)
+	manager, item := newUpdateTestManager(t, instanceDir, steamCMD)
+
+	oldFreeBytes := freeBytes
+	t.Cleanup(func() { freeBytes = oldFreeBytes })
+	var checkedPath string
+	freeBytes = func(path string) (uint64, bool) {
+		checkedPath = path
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("free space was checked on a missing path %q: %v", path, err)
+		}
+		return 0, false
+	}
+
+	_, err := manager.UpdateFiles(item.ID)
+	if checkedPath == "" {
+		t.Fatal("expected unknown free space to be checked")
+	}
+	if _, statErr := os.Stat(instanceDir); statErr != nil {
+		t.Fatalf("instance directory was not created after preflight passed: %v", statErr)
+	}
+	if err != nil && (strings.Contains(strings.ToLower(err.Error()), "disk") || strings.Contains(strings.ToLower(err.Error()), "space")) {
+		t.Fatalf("unknown free space blocked the update: %v", err)
 	}
 }
