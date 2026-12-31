@@ -1,0 +1,25 @@
+[Unit]
+Description=FragPanel CS2 server management panel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fragpanel
+Group=fragpanel
+StateDirectory=fragpanel
+StateDirectoryMode=0750
+Environment=FRAGPANEL_ADDR=:8080
+Environment=FRAGPANEL_DATA=/var/lib/fragpanel
+EnvironmentFile=-/etc/fragpanel/fragpanel.env
+ExecStart=/usr/local/bin/fragpanel
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+PrivateTmp=true
+# StateDirectory remains writable under ProtectSystem so instance files and server binaries can be managed there.
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

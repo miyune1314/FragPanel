@@ -1,0 +1,119 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.goos }}/${{ matrix.arch }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            arch: amd64
+            binary: fragpanel
+            archive: tar.gz
+          - goos: linux
+            arch: arm64
+            binary: fragpanel
+            archive: tar.gz
+          - goos: windows
+            arch: amd64
+            binary: fragpanel.exe
+            archive: zip
+          - goos: windows
+            arch: arm64
+            binary: fragpanel.exe
+            archive: zip
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Build frontend
+        working-directory: web
+        run: npm run build
+
+      - name: Replace embedded frontend assets
+        run: |
+          rm -rf internal/webui/dist
+          mkdir -p internal/webui/dist
+          cp -a web/dist/. internal/webui/dist/
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build binary
+        env:
+          CGO_ENABLED: 0
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p dist/package
+          go build -trimpath -ldflags "-s -w" -o "dist/package/${{ matrix.binary }}" ./cmd/fragpanel
+
+      - name: Package archive
+        env:
+          ARCHIVE_TYPE: ${{ matrix.archive }}
+          BINARY_NAME: ${{ matrix.binary }}
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p dist/package/deploy
+          cp README.md LICENSE dist/package/
+          if [ "$GOOS" = linux ]; then
+            cp deploy/fragpanel.service dist/package/deploy/
+            archive="fragpanel-${GITHUB_REF_NAME}-${GOOS}-${GOARCH}.${ARCHIVE_TYPE}"
+            tar -C dist/package -czf "dist/$archive" "$BINARY_NAME" README.md LICENSE deploy/fragpanel.service
+          else
+            archive="fragpanel-${GITHUB_REF_NAME}-${GOOS}-${GOARCH}.${ARCHIVE_TYPE}"
+            (cd dist/package && zip -q "$GITHUB_WORKSPACE/dist/$archive" "$BINARY_NAME" README.md LICENSE)
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fragpanel-${{ github.ref_name }}-${{ matrix.goos }}-${{ matrix.arch }}
+          path: dist/fragpanel-*.${{ matrix.archive }}
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums
+        working-directory: dist
+        run: sha256sum fragpanel-* > checksums.txt
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/fragpanel-*.tar.gz
+            dist/fragpanel-*.zip
+            dist/checksums.txt
