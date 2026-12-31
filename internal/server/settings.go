@@ -20,7 +20,7 @@ func (s *Server) settingsResponse() map[string]any {
 	value := s.currentSettings()
 	return map[string]any{
 		"panelName": value.PanelName, "sessionTtlHours": value.SessionTtlHours,
-		"version": "0.1.0", "dataDir": s.dataDir,
+		"version": version, "dataDir": s.dataDir,
 	}
 }
 

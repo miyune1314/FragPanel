@@ -22,6 +22,8 @@ import (
 	"github.com/zakonet/FragPanel/internal/webui"
 )
 
+const version = "0.1.0"
+
 type session struct {
 	username string
 	expires  time.Time
@@ -124,6 +126,9 @@ func New(dataDir, initialPassword string) (*Server, string, error) {
 
 func (s *Server) Handler() http.Handler {
 	api := http.NewServeMux()
+	api.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": version})
+	})
 	api.HandleFunc("POST /api/login", s.login)
 	api.HandleFunc("POST /api/logout", s.logout)
 	api.HandleFunc("GET /api/me", s.requireRole(store.RoleViewer, s.me))
@@ -165,6 +170,15 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("DELETE /api/users/{username}", s.requireRole(store.RoleAdmin, s.deleteUser))
 	spa := webui.Handler()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			if r.Method != http.MethodGet {
+				w.Header().Set("Allow", http.MethodGet)
+				writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+				return
+			}
+			api.ServeHTTP(w, r)
+			return
+		}
 		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
 			if r.URL.Path != "/api/login" && r.URL.Path != "/api/logout" && r.URL.Path != "/api/me" && !s.authenticated(r) {
 				writeError(w, http.StatusUnauthorized, "unauthorized")
@@ -333,7 +347,7 @@ func (s *Server) system(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version": "0.1.0", "uptimeSeconds": int64(time.Since(s.started).Seconds()),
+		"version": version, "uptimeSeconds": int64(time.Since(s.started).Seconds()),
 		"instances": len(items), "running": running, "panelName": s.currentSettings().PanelName,
 	})
 }

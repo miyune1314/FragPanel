@@ -269,24 +269,28 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
 	fi
 	printf 'FragPanel systemd 服务已启用并启动。\n'
 	health_ok=0
-	health_try=0
-	while [ "$health_try" -lt 5 ]; do
+	health_timeout=30
+	health_url="http://127.0.0.1:$FRAGPANEL_PORT/healthz"
+	health_deadline=$(($(date +%s) + health_timeout))
+	while [ "$(date +%s)" -lt "$health_deadline" ]; do
 		if command -v curl >/dev/null 2>&1; then
-			if curl -fsS -o /dev/null --max-time 2 "http://127.0.0.1:$FRAGPANEL_PORT/"; then
+			if curl -fsS -o /dev/null --max-time 1 "$health_url"; then
 				health_ok=1
 				break
 			fi
-		elif wget -q -O /dev/null "http://127.0.0.1:$FRAGPANEL_PORT/"; then
+		elif wget -q -T 1 -O /dev/null "$health_url"; then
 			health_ok=1
 			break
 		fi
-		health_try=$((health_try + 1))
+		if [ "$(date +%s)" -ge "$health_deadline" ]; then
+			break
+		fi
 		sleep 1
 	done
 	if [ "$health_ok" -eq 1 ]; then
-		printf '面板已在本机 %s 端口响应。\n' "$FRAGPANEL_PORT"
+		printf 'FragPanel 已就绪，面板地址：http://127.0.0.1:%s/\n' "$FRAGPANEL_PORT"
 	else
-		warn "面板尚未在本机 $FRAGPANEL_PORT 端口响应，请查看 journalctl -u fragpanel -n 100 --no-pager。"
+		warn "FragPanel 在 ${health_timeout} 秒内未通过健康检查（$health_url），请查看：journalctl -u fragpanel -n 100 --no-pager。"
 	fi
 else
 	printf "当前没有可用的 systemd，请手动启动：\n  sudo sh -c 'set -a; . /etc/fragpanel/fragpanel.env; set +a; sudo -u fragpanel env FRAGPANEL_PASSWORD=\"\$FRAGPANEL_PASSWORD\" FRAGPANEL_DATA=/var/lib/fragpanel FRAGPANEL_ADDR=:%s /usr/local/bin/fragpanel'\n" "$FRAGPANEL_PORT"
