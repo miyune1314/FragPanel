@@ -85,12 +85,11 @@ when the variable is unset. Changing the variable afterwards does not
 replace stored users. Data from the earlier single-admin layout
 (`admin.json`) is migrated to an `admin` user automatically at startup.
 
-User accounts are managed through the admin-only `/api/users` endpoints
-(create, change role, reset password, delete; the last admin cannot be
-demoted or deleted) — see [docs/api.md](docs/api.md) for the full role
-matrix. There is no user-management page in the web UI yet, and the web
-login currently signs in as `admin`; `operator` and `viewer` accounts can
-already be used through the API.
+Admins manage accounts on the **Users** page in the web UI (create, change
+role, reset password, delete; the last admin cannot be demoted or deleted),
+backed by the admin-only `/api/users` endpoints — see
+[docs/api.md](docs/api.md) for the full role matrix. Sign in with the
+account's username (the login form defaults to `admin`).
 
 ## Deployment
 

@@ -21,9 +21,17 @@ import {
 import {
   ClipboardOutline,
   LogOutOutline,
+  PeopleOutline,
   SettingsOutline,
 } from '@vicons/ionicons5'
-import { api, authState, panelState, type SystemInfo } from './api/client'
+import {
+  ROLE_LABELS,
+  api,
+  authState,
+  panelState,
+  roleAtLeast,
+  type SystemInfo,
+} from './api/client'
 
 const osTheme = useOsTheme()
 const theme = computed(() => (osTheme.value === 'dark' ? darkTheme : null))
@@ -113,6 +121,18 @@ async function onLogout() {
                 部署检查
               </n-button>
               <n-button
+                v-if="roleAtLeast('admin')"
+                size="small"
+                quaternary
+                :type="route.name === 'users' ? 'primary' : 'default'"
+                @click="router.push('/users')"
+              >
+                <template #icon>
+                  <n-icon><people-outline /></n-icon>
+                </template>
+                用户
+              </n-button>
+              <n-button
                 size="small"
                 quaternary
                 :type="route.name === 'settings' ? 'primary' : 'default'"
@@ -123,6 +143,12 @@ async function onLogout() {
                 </template>
                 设置
               </n-button>
+              <n-text v-if="authState.username" depth="3" class="system-info">
+                {{ authState.username
+                }}<template v-if="authState.role">
+                  · {{ ROLE_LABELS[authState.role] }}</template
+                >
+              </n-text>
               <n-button size="small" quaternary @click="onLogout">
                 <template #icon>
                   <n-icon><log-out-outline /></n-icon>
