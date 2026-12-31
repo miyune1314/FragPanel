@@ -1,0 +1,17 @@
+.git
+.mgit.json
+.agents
+.codex
+.aws
+**/.git
+**/node_modules
+web/dist
+internal/webui/dist
+data
+dist
+fragpanel
+fragpanel.exe
+*.tar.gz
+*.zip
+.env
+.env.*
