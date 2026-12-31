@@ -17,8 +17,14 @@ COPY --from=frontend /src/web/dist/ ./internal/webui/dist/
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags "-s -w" -o /out/fragpanel ./cmd/fragpanel
 
 FROM debian:bookworm-slim AS runtime
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
+ARG TARGETARCH
+RUN if [ "$TARGETARCH" = "amd64" ]; then dpkg --add-architecture i386; fi \
+    && apt-get update \
+    && if [ "$TARGETARCH" = "amd64" ]; then \
+        apt-get install -y --no-install-recommends ca-certificates lib32gcc-s1 lib32stdc++6; \
+    else \
+        apt-get install -y --no-install-recommends ca-certificates; \
+    fi \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system fragpanel \
     && useradd --system --gid fragpanel --home-dir /data --no-create-home --shell /usr/sbin/nologin fragpanel \
