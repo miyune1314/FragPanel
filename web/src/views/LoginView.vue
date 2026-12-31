@@ -1,0 +1,96 @@
+<script setup lang="ts">
+import { ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { NAlert, NButton, NCard, NForm, NFormItem, NInput, NText } from 'naive-ui'
+import { ApiError, api } from '../api/client'
+
+const route = useRoute()
+const router = useRouter()
+
+const password = ref('')
+const loading = ref(false)
+const error = ref('')
+
+async function onSubmit() {
+  if (!password.value) {
+    error.value = '请输入管理员密码'
+    return
+  }
+  loading.value = true
+  error.value = ''
+  try {
+    await api.login(password.value)
+    const redirect =
+      typeof route.query.redirect === 'string' ? route.query.redirect : '/'
+    await router.push(redirect)
+  } catch (err) {
+    error.value =
+      err instanceof ApiError && err.status === 401
+        ? '密码不正确'
+        : err instanceof Error
+          ? err.message
+          : '登录失败'
+  } finally {
+    loading.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="login-wrap">
+    <n-card class="login-card" :bordered="true">
+      <h1 class="login-title">FragPanel</h1>
+      <n-text depth="3">CS2 服务器管理面板</n-text>
+      <n-alert
+        v-if="error"
+        type="error"
+        :bordered="false"
+        style="margin-top: 20px"
+      >
+        {{ error }}
+      </n-alert>
+      <n-form style="margin-top: 20px" @submit.prevent="onSubmit">
+        <n-form-item label="管理员密码" :show-feedback="false">
+          <n-input
+            v-model:value="password"
+            type="password"
+            show-password-on="click"
+            placeholder="请输入密码"
+            autofocus
+            @keyup.enter="onSubmit"
+          />
+        </n-form-item>
+        <n-button
+          type="primary"
+          block
+          :loading="loading"
+          style="margin-top: 16px"
+          @click="onSubmit"
+        >
+          登录
+        </n-button>
+      </n-form>
+    </n-card>
+  </div>
+</template>
+
+<style scoped>
+.login-wrap {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.login-card {
+  width: 360px;
+  max-width: 100%;
+}
+
+.login-title {
+  margin: 0 0 4px;
+  font-size: 24px;
+  font-weight: 600;
+}
+</style>

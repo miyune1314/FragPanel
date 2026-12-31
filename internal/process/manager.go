@@ -1,0 +1,529 @@
+package process
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/zakonet/FragPanel/internal/instance"
+	"github.com/zakonet/FragPanel/internal/rcon"
+	"github.com/zakonet/FragPanel/internal/store"
+)
+
+var (
+	ErrNotFound = errors.New("instance not found")
+	ErrConflict = errors.New("instance is not in a compatible state")
+)
+
+type LogLine struct {
+	TS   int64  `json:"ts"`
+	Line string `json:"line"`
+}
+
+type runtime struct {
+	instance instance.Instance
+	cmd      *exec.Cmd
+	done     chan struct{}
+	logs     []LogLine
+	subs     map[chan LogLine]struct{}
+}
+
+type Manager struct {
+	mu      sync.Mutex
+	items   map[string]*runtime
+	store   *store.Store
+	maxLogs int
+}
+
+func NewManager(s *store.Store) (*Manager, error) {
+	loaded, err := s.LoadInstances()
+	if err != nil {
+		return nil, err
+	}
+	m := &Manager{items: make(map[string]*runtime), store: s, maxLogs: 1000}
+	for i := range loaded {
+		item := loaded[i]
+		instance.Normalize(&item)
+		item.Status, item.PID, item.StartedAt = "stopped", 0, nil
+		m.items[item.ID] = &runtime{instance: item, subs: make(map[chan LogLine]struct{})}
+	}
+	if err := m.persistLocked(); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func (m *Manager) snapshotLocked(rt *runtime) instance.Instance {
+	i := rt.instance
+	i.Args = append([]string{}, i.Args...)
+	if i.StartedAt != nil {
+		startedAt := *i.StartedAt
+		i.StartedAt = &startedAt
+	}
+	if i.Players != nil {
+		players := *i.Players
+		i.Players = &players
+	}
+	if i.MaxPlayers != nil {
+		maxPlayers := *i.MaxPlayers
+		i.MaxPlayers = &maxPlayers
+	}
+	if i.Map != nil {
+		currentMap := *i.Map
+		i.Map = &currentMap
+	}
+	return i
+}
+
+func (m *Manager) persistLocked() error {
+	items := make([]instance.Instance, 0, len(m.items))
+	for _, rt := range m.items {
+		items = append(items, m.snapshotLocked(rt))
+	}
+	return m.store.SaveInstances(items)
+}
+
+func (m *Manager) List() []instance.Instance {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	items := make([]instance.Instance, 0, len(m.items))
+	for _, rt := range m.items {
+		items = append(items, m.snapshotLocked(rt))
+	}
+	return items
+}
+
+func (m *Manager) Get(id string) (instance.Instance, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rt := m.items[id]
+	if rt == nil {
+		return instance.Instance{}, ErrNotFound
+	}
+	return m.snapshotLocked(rt), nil
+}
+
+func makeID() (string, error) {
+	var buf [6]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf[:]), nil
+}
+
+func (m *Manager) Create(item instance.Instance) (instance.Instance, error) {
+	if strings.TrimSpace(item.Name) == "" || strings.TrimSpace(item.Dir) == "" {
+		return instance.Instance{}, errors.New("name and dir are required")
+	}
+	if item.Port < 0 || item.Port > 65535 {
+		return instance.Instance{}, errors.New("port must be between 1 and 65535")
+	}
+	instance.Normalize(&item)
+	id, err := makeID()
+	if err != nil {
+		return instance.Instance{}, err
+	}
+	item.ID, item.Status = id, "stopped"
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for m.items[id] != nil {
+		id, err = makeID()
+		if err != nil {
+			return instance.Instance{}, err
+		}
+		item.ID = id
+	}
+	m.items[id] = &runtime{instance: item, subs: make(map[chan LogLine]struct{})}
+	if err := m.persistLocked(); err != nil {
+		delete(m.items, id)
+		return instance.Instance{}, err
+	}
+	return m.snapshotLocked(m.items[id]), nil
+}
+
+func (m *Manager) Update(id string, item instance.Instance) (instance.Instance, error) {
+	if strings.TrimSpace(item.Name) == "" || strings.TrimSpace(item.Dir) == "" {
+		return instance.Instance{}, errors.New("name and dir are required")
+	}
+	if item.Port < 0 || item.Port > 65535 {
+		return instance.Instance{}, errors.New("port must be between 1 and 65535")
+	}
+	instance.Normalize(&item)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rt := m.items[id]
+	if rt == nil {
+		return instance.Instance{}, ErrNotFound
+	}
+	if rt.instance.Status != "stopped" {
+		return instance.Instance{}, ErrConflict
+	}
+	if item.RCONPassword == "" {
+		item.RCONPassword = rt.instance.RCONPassword
+	}
+	item.ID, item.Status = id, "stopped"
+	item.PID, item.StartedAt = 0, nil
+	old := m.snapshotLocked(rt)
+	rt.instance = item
+	if err := m.persistLocked(); err != nil {
+		rt.instance = old
+		return instance.Instance{}, err
+	}
+	return m.snapshotLocked(rt), nil
+}
+
+func (m *Manager) Delete(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rt := m.items[id]
+	if rt == nil {
+		return ErrNotFound
+	}
+	if rt.instance.Status != "stopped" {
+		return ErrConflict
+	}
+	delete(m.items, id)
+	if err := m.persistLocked(); err != nil {
+		m.items[id] = rt
+		return err
+	}
+	return nil
+}
+
+func defaultArgs(i instance.Instance) []string {
+	args := []string{"-dedicated", "-port", fmt.Sprint(i.Port), "+map", "de_dust2"}
+	if i.GSLT != "" {
+		args = append(args, "+sv_setsteamaccount", i.GSLT)
+	}
+	if i.RCONPassword != "" {
+		args = append(args, "-usercon", "+rcon_password", i.RCONPassword)
+	}
+	return args
+}
+
+func executable(i instance.Instance) (string, error) {
+	if i.Executable != "" {
+		candidate := i.Executable
+		if !filepath.IsAbs(candidate) {
+			candidate = filepath.Join(i.Dir, candidate)
+		}
+		info, err := os.Stat(candidate)
+		if err != nil {
+			return "", err
+		}
+		if info.IsDir() {
+			return "", errors.New("configured executable is a directory")
+		}
+		return candidate, nil
+	}
+	for _, rel := range []string{"game/bin/linuxsteamrt64/cs2", "game/cs2.sh", "cs2"} {
+		candidate := filepath.Join(i.Dir, rel)
+		info, err := os.Stat(candidate)
+		if err == nil && !info.IsDir() {
+			return candidate, nil
+		}
+	}
+	return "", errors.New("no CS2 executable found in instance directory")
+}
+
+func (m *Manager) Start(id string) (instance.Instance, error) {
+	m.mu.Lock()
+	rt := m.items[id]
+	if rt == nil {
+		m.mu.Unlock()
+		return instance.Instance{}, ErrNotFound
+	}
+	if rt.instance.Status != "stopped" {
+		m.mu.Unlock()
+		return instance.Instance{}, ErrConflict
+	}
+	i := m.snapshotLocked(rt)
+	exe, err := executable(i)
+	if err != nil {
+		m.appendLocked(rt, "start failed: "+err.Error())
+		m.mu.Unlock()
+		return instance.Instance{}, err
+	}
+	args := i.Args
+	if len(args) == 0 {
+		args = defaultArgs(i)
+	}
+	cmd := exec.Command(exe, args...)
+	cmd.Dir = i.Dir
+	writer := &lineWriter{emit: func(line string) { m.append(id, line) }}
+	cmd.Stdout, cmd.Stderr = writer, writer
+	if err := cmd.Start(); err != nil {
+		m.appendLocked(rt, "start failed: "+err.Error())
+		m.mu.Unlock()
+		return instance.Instance{}, err
+	}
+	now := time.Now()
+	completed := make(chan struct{})
+	rt.cmd, rt.done = cmd, completed
+	rt.instance.Status, rt.instance.PID = "running", cmd.Process.Pid
+	rt.instance.StartedAt = &now
+	rt.instance.Players, rt.instance.MaxPlayers, rt.instance.Map = nil, nil, nil
+	if err := m.persistLocked(); err != nil {
+		_ = cmd.Process.Kill()
+		rt.cmd, rt.done = nil, nil
+		rt.instance.Status, rt.instance.PID, rt.instance.StartedAt = "stopped", 0, nil
+		m.mu.Unlock()
+		_ = cmd.Wait()
+		writer.Close()
+		return instance.Instance{}, err
+	}
+	out := m.snapshotLocked(rt)
+	m.mu.Unlock()
+	go m.reap(rt, cmd, completed, writer)
+	return out, nil
+}
+
+func (m *Manager) reap(rt *runtime, cmd *exec.Cmd, done chan struct{}, writer *lineWriter) {
+	_ = cmd.Wait()
+	writer.Close()
+	m.mu.Lock()
+	if rt.cmd == cmd {
+		rt.cmd, rt.done = nil, nil
+		rt.instance.Status, rt.instance.PID, rt.instance.StartedAt = "stopped", 0, nil
+		_ = m.persistLocked()
+	}
+	close(done)
+	m.mu.Unlock()
+}
+
+func (m *Manager) Stop(id string) (instance.Instance, error) {
+	m.mu.Lock()
+	rt := m.items[id]
+	if rt == nil {
+		m.mu.Unlock()
+		return instance.Instance{}, ErrNotFound
+	}
+	if rt.instance.Status == "stopped" {
+		out := m.snapshotLocked(rt)
+		m.mu.Unlock()
+		return out, nil
+	}
+	if rt.instance.Status == "updating" || rt.cmd == nil {
+		m.mu.Unlock()
+		return instance.Instance{}, ErrConflict
+	}
+	rt.instance.Status = "stopping"
+	cmd, done := rt.cmd, rt.done
+	i := m.snapshotLocked(rt)
+	_ = m.persistLocked()
+	m.mu.Unlock()
+
+	if i.RCONPassword != "" {
+		_, _ = rcon.Execute(fmt.Sprintf("127.0.0.1:%d", i.Port), i.RCONPassword, "quit", 1200*time.Millisecond)
+	}
+	if cmd.Process != nil {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+	}
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		<-done
+	}
+	return m.Get(id)
+}
+
+func (m *Manager) Restart(id string) (instance.Instance, error) {
+	if _, err := m.Stop(id); err != nil {
+		return instance.Instance{}, err
+	}
+	return m.Start(id)
+}
+
+func (m *Manager) UpdateFiles(id string) (instance.Instance, error) {
+	m.mu.Lock()
+	rt := m.items[id]
+	if rt == nil {
+		m.mu.Unlock()
+		return instance.Instance{}, ErrNotFound
+	}
+	if rt.instance.Status != "stopped" {
+		m.mu.Unlock()
+		return instance.Instance{}, ErrConflict
+	}
+	i := m.snapshotLocked(rt)
+	cmd := exec.Command(i.SteamCMDPath, "+login", "anonymous", "+force_install_dir", i.Dir, "+app_update", "730", "validate", "+quit")
+	cmd.Dir = i.Dir
+	writer := &lineWriter{emit: func(line string) { m.append(id, line) }}
+	cmd.Stdout, cmd.Stderr = writer, writer
+	if err := cmd.Start(); err != nil {
+		m.appendLocked(rt, "update failed: "+err.Error())
+		m.mu.Unlock()
+		return instance.Instance{}, err
+	}
+	rt.cmd, rt.done = cmd, make(chan struct{})
+	rt.instance.Status, rt.instance.PID = "updating", cmd.Process.Pid
+	rt.instance.StartedAt = nil
+	completed := rt.done
+	if err := m.persistLocked(); err != nil {
+		_ = cmd.Process.Kill()
+		rt.cmd, rt.done = nil, nil
+		rt.instance.Status, rt.instance.PID = "stopped", 0
+		m.mu.Unlock()
+		_ = cmd.Wait()
+		writer.Close()
+		return instance.Instance{}, err
+	}
+	out := m.snapshotLocked(rt)
+	m.mu.Unlock()
+	go m.finishUpdate(rt, cmd, completed, writer)
+	return out, nil
+}
+
+func (m *Manager) finishUpdate(rt *runtime, cmd *exec.Cmd, done chan struct{}, writer *lineWriter) {
+	id := rt.instance.ID
+	err := cmd.Wait()
+	writer.Close()
+	if err != nil {
+		m.append(id, "update failed: "+err.Error())
+	}
+	m.mu.Lock()
+	if rt.cmd == cmd {
+		rt.cmd, rt.done = nil, nil
+		rt.instance.Status, rt.instance.PID, rt.instance.StartedAt = "stopped", 0, nil
+		_ = m.persistLocked()
+	}
+	close(done)
+	m.mu.Unlock()
+}
+
+func (m *Manager) RCON(id, command string) (instance.Instance, string, error) {
+	i, err := m.Get(id)
+	if err != nil {
+		return instance.Instance{}, "", err
+	}
+	if i.Status != "running" {
+		return i, "", ErrConflict
+	}
+	output, err := rcon.Execute(fmt.Sprintf("127.0.0.1:%d", i.Port), i.RCONPassword, command, 4*time.Second)
+	return i, output, err
+}
+
+func (m *Manager) RefreshStatus(id string) (instance.Instance, error) {
+	i, err := m.Get(id)
+	if err != nil {
+		return instance.Instance{}, err
+	}
+	if i.Status != "running" {
+		return i, nil
+	}
+	output, callErr := rcon.Execute(fmt.Sprintf("127.0.0.1:%d", i.Port), i.RCONPassword, "status", 3*time.Second)
+	parsed := rcon.ParseStatus(output)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rt := m.items[id]
+	if rt == nil {
+		return instance.Instance{}, ErrNotFound
+	}
+	if rt.instance.Status == "running" {
+		if callErr != nil {
+			rt.instance.Players, rt.instance.MaxPlayers, rt.instance.Map = nil, nil, nil
+		} else {
+			rt.instance.Players, rt.instance.MaxPlayers, rt.instance.Map = parsed.Players, parsed.MaxPlayers, parsed.Map
+		}
+		_ = m.persistLocked()
+	}
+	return m.snapshotLocked(rt), nil
+}
+
+func (m *Manager) Subscribe(id string, replay int) ([]LogLine, chan LogLine, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rt := m.items[id]
+	if rt == nil {
+		return nil, nil, ErrNotFound
+	}
+	if replay > len(rt.logs) {
+		replay = len(rt.logs)
+	}
+	lines := append([]LogLine(nil), rt.logs[len(rt.logs)-replay:]...)
+	ch := make(chan LogLine, 256)
+	rt.subs[ch] = struct{}{}
+	return lines, ch, nil
+}
+
+func (m *Manager) Unsubscribe(id string, ch chan LogLine) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rt := m.items[id]; rt != nil {
+		delete(rt.subs, ch)
+	}
+}
+
+func (m *Manager) append(id, line string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rt := m.items[id]; rt != nil {
+		m.appendLocked(rt, line)
+	}
+}
+
+func (m *Manager) appendLocked(rt *runtime, line string) {
+	entry := LogLine{TS: time.Now().UnixMilli(), Line: line}
+	rt.logs = append(rt.logs, entry)
+	if len(rt.logs) > m.maxLogs {
+		rt.logs = append([]LogLine(nil), rt.logs[len(rt.logs)-m.maxLogs:]...)
+	}
+	for ch := range rt.subs {
+		select {
+		case ch <- entry:
+		default:
+			select {
+			case <-ch:
+			default:
+			}
+			select {
+			case ch <- entry:
+			default:
+			}
+		}
+	}
+}
+
+type lineWriter struct {
+	mu     sync.Mutex
+	buffer strings.Builder
+	emit   func(string)
+}
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, b := range p {
+		if b == '\n' {
+			line := strings.TrimSuffix(w.buffer.String(), "\r")
+			w.buffer.Reset()
+			w.emit(line)
+		} else {
+			w.buffer.WriteByte(b)
+		}
+	}
+	return len(p), nil
+}
+
+func (w *lineWriter) Close() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.buffer.Len() > 0 {
+		w.emit(w.buffer.String())
+		w.buffer.Reset()
+	}
+}
+
+var _ io.Writer = (*lineWriter)(nil)
