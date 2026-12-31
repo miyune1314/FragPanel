@@ -24,6 +24,16 @@ import { api, authState, panelState, type SystemInfo } from './api/client'
 const osTheme = useOsTheme()
 const theme = computed(() => (osTheme.value === 'dark' ? darkTheme : null))
 
+// Align Naive UI's built-in transitions (modal/dialog/message/tabs/switch)
+// with the panel motion system in style.css.
+const themeOverrides = {
+  common: {
+    cubicBezierEaseInOut: 'cubic-bezier(0.4, 0, 0.2, 1)',
+    cubicBezierEaseOut: 'cubic-bezier(0.22, 0.61, 0.21, 1)',
+    cubicBezierEaseIn: 'cubic-bezier(0.4, 0, 1, 1)',
+  },
+}
+
 const route = useRoute()
 const router = useRouter()
 const showChrome = computed(
@@ -70,7 +80,12 @@ async function onLogout() {
 </script>
 
 <template>
-  <n-config-provider :theme="theme" :locale="zhCN" :date-locale="dateZhCN">
+  <n-config-provider
+    :theme="theme"
+    :theme-overrides="themeOverrides"
+    :locale="zhCN"
+    :date-locale="dateZhCN"
+  >
     <n-global-style />
     <n-message-provider>
       <n-dialog-provider>
@@ -109,7 +124,11 @@ async function onLogout() {
                 : 'height: 100%;'
             "
           >
-            <router-view />
+            <router-view v-slot="{ Component, route: viewRoute }">
+              <transition name="fp-page" mode="out-in">
+                <component :is="Component" :key="viewRoute.fullPath" />
+              </transition>
+            </router-view>
           </n-layout-content>
         </n-layout>
       </n-dialog-provider>
@@ -124,6 +143,7 @@ async function onLogout() {
   justify-content: space-between;
   padding: 0 20px;
   height: 56px;
+  animation: fp-fade var(--fp-motion-slow) var(--fp-ease-out) both;
 }
 
 .brand {
@@ -132,6 +152,15 @@ async function onLogout() {
   color: inherit;
   text-decoration: none;
   letter-spacing: 0.2px;
+  transition: opacity var(--fp-motion-fast) var(--fp-ease-in-out);
+}
+
+.brand:hover {
+  opacity: 0.75;
+}
+
+.brand:active {
+  opacity: 0.55;
 }
 
 .system-info {

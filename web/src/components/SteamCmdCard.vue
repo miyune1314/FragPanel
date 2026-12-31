@@ -142,6 +142,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
           实例未单独指定 SteamCMD 路径时会自动使用这一份。
         </n-text>
 
+        <div v-if="busy" class="fp-progress" style="margin-top: 12px" />
         <n-space align="center" :size="12" style="margin-top: 12px">
           <n-button
             :type="status.installed ? 'default' : 'primary'"

@@ -78,7 +78,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
 
 <template>
   <div>
-    <div class="page-head">
+    <div class="page-head fp-enter">
       <h2 class="page-title">服务器实例</h2>
       <n-space :size="8">
         <n-button :loading="loading" @click="load()">
@@ -119,7 +119,12 @@ onBeforeUnmount(() => window.clearInterval(timer))
       </n-empty>
 
       <n-grid v-else cols="1 720:2 1080:3" :x-gap="16" :y-gap="16">
-        <n-gi v-for="inst in instances" :key="inst.id">
+        <n-gi
+          v-for="(inst, index) in instances"
+          :key="inst.id"
+          class="fp-enter"
+          :style="{ '--fp-delay': `${Math.min(index, 8) * 45}ms` }"
+        >
           <n-card size="small" hoverable>
             <template #header>
               <n-space align="center" :size="10">

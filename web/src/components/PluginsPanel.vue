@@ -193,6 +193,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
       >
         正在{{ JOB_STATE_LABELS[info.job.state].replace('中', '') }}
         {{ jobTargetLabel }}，请稍候…
+        <div class="fp-progress" style="margin-top: 10px" />
       </n-alert>
       <n-alert
         v-else-if="info.job.state === 'error' && info.job.message"
@@ -203,7 +204,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
         {{ jobTargetLabel }} 安装失败：{{ info.job.message }}
       </n-alert>
 
-      <n-grid cols="1 720:2" :x-gap="16" :y-gap="16">
+      <n-grid cols="1 720:2" :x-gap="16" :y-gap="16" class="fp-stagger">
         <n-gi>
           <n-card size="small">
             <template #header>
@@ -292,7 +293,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
         size="small"
         style="padding: 32px 8px"
       />
-      <n-list v-else bordered>
+      <n-list v-else bordered class="fp-stagger">
         <n-list-item v-for="plugin in info.plugins" :key="plugin.name">
           <div class="plugin-row">
             <n-space align="center" :size="12">

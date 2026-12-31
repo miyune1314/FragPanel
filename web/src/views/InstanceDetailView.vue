@@ -157,7 +157,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
       </n-alert>
 
       <template v-else-if="instance">
-        <div class="detail-head">
+        <div class="detail-head fp-enter">
           <n-space align="center" :size="12">
             <h2 class="detail-title">{{ instance.name }}</h2>
             <status-tag :status="instance.status" />
@@ -191,7 +191,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
           </n-space>
         </div>
 
-        <n-card size="small" style="margin-bottom: 20px">
+        <n-card size="small" class="fp-enter" style="margin-bottom: 20px; --fp-delay: 60ms">
           <template #header>基本信息</template>
           <template #header-extra>
             <n-button
@@ -246,7 +246,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
           </n-descriptions>
         </n-card>
 
-        <n-card size="small">
+        <n-card size="small" class="fp-enter" style="--fp-delay: 120ms">
           <n-tabs v-model:value="activeTab" type="line" animated>
             <n-tab-pane name="logs" tab="实时日志">
               <log-panel :instance-id="instance.id" />

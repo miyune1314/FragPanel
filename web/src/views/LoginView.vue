@@ -10,10 +10,12 @@ const router = useRouter()
 const password = ref('')
 const loading = ref(false)
 const error = ref('')
+const errorShake = ref(0)
 
 async function onSubmit() {
   if (!password.value) {
     error.value = '请输入管理员密码'
+    errorShake.value += 1
     return
   }
   loading.value = true
@@ -24,6 +26,7 @@ async function onSubmit() {
       typeof route.query.redirect === 'string' ? route.query.redirect : '/'
     await router.push(redirect)
   } catch (err) {
+    errorShake.value += 1
     error.value =
       err instanceof ApiError && err.status === 401
         ? '密码不正确'
@@ -38,11 +41,13 @@ async function onSubmit() {
 
 <template>
   <div class="login-wrap">
-    <n-card class="login-card" :bordered="true">
+    <n-card class="login-card fp-enter" :bordered="true">
       <h1 class="login-title">FragPanel</h1>
       <n-text depth="3">CS2 服务器管理面板</n-text>
       <n-alert
         v-if="error"
+        :key="errorShake"
+        class="fp-shake"
         type="error"
         :bordered="false"
         style="margin-top: 20px"
