@@ -18,6 +18,7 @@ import {
 } from 'naive-ui'
 import {
   ArrowBackOutline,
+  ColorWandOutline,
   CreateOutline,
   RefreshOutline,
   TrashOutline,
@@ -29,6 +30,8 @@ import InstanceFormModal from '../components/InstanceFormModal.vue'
 import LogPanel from '../components/LogPanel.vue'
 import RconPanel from '../components/RconPanel.vue'
 import FilesPanel from '../components/FilesPanel.vue'
+import PluginsPanel from '../components/PluginsPanel.vue'
+import SetupModal from '../components/SetupModal.vue'
 
 const props = defineProps<{ id: string }>()
 
@@ -41,6 +44,7 @@ const loading = ref(true)
 const loadError = ref('')
 const refreshingStatus = ref(false)
 const showEdit = ref(false)
+const showSetup = ref(false)
 const activeTab = ref('logs')
 let timer: number | undefined
 
@@ -94,6 +98,11 @@ function onUpdated(updated: Instance) {
 function onSaved(saved: Instance) {
   instance.value = saved
   message.success('实例设置已保存')
+}
+
+function onSetupSaved(saved: Instance) {
+  instance.value = saved
+  message.success('自动配置完成，server.cfg / autoexec.cfg 已生成，重启后生效')
 }
 
 function onDelete() {
@@ -155,6 +164,12 @@ onBeforeUnmount(() => window.clearInterval(timer))
           </n-space>
           <n-space :size="8" :wrap="true">
             <instance-actions :instance="instance" @updated="onUpdated" />
+            <n-button size="small" @click="showSetup = true">
+              <template #icon>
+                <n-icon><color-wand-outline /></n-icon>
+              </template>
+              自动配置
+            </n-button>
             <n-button size="small" @click="showEdit = true">
               <template #icon>
                 <n-icon><create-outline /></n-icon>
@@ -242,6 +257,9 @@ onBeforeUnmount(() => window.clearInterval(timer))
             <n-tab-pane name="files" tab="配置文件">
               <files-panel :instance-id="instance.id" />
             </n-tab-pane>
+            <n-tab-pane name="plugins" tab="插件">
+              <plugins-panel :instance-id="instance.id" />
+            </n-tab-pane>
           </n-tabs>
         </n-card>
 
@@ -249,6 +267,11 @@ onBeforeUnmount(() => window.clearInterval(timer))
           v-model:show="showEdit"
           :instance="instance"
           @saved="onSaved"
+        />
+        <setup-modal
+          v-model:show="showSetup"
+          :instance="instance"
+          @saved="onSetupSaved"
         />
       </template>
     </n-spin>

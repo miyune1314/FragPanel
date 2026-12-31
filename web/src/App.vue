@@ -18,8 +18,8 @@ import {
   useOsTheme,
   zhCN,
 } from 'naive-ui'
-import { LogOutOutline } from '@vicons/ionicons5'
-import { api, authState, type SystemInfo } from './api/client'
+import { LogOutOutline, SettingsOutline } from '@vicons/ionicons5'
+import { api, authState, panelState, type SystemInfo } from './api/client'
 
 const osTheme = useOsTheme()
 const theme = computed(() => (osTheme.value === 'dark' ? darkTheme : null))
@@ -53,6 +53,14 @@ watch(
   { immediate: true },
 )
 
+watch(
+  () => panelState.name,
+  (name) => {
+    document.title = `${name} — CS2 服务器管理`
+  },
+  { immediate: true },
+)
+
 onBeforeUnmount(() => window.clearInterval(systemTimer))
 
 async function onLogout() {
@@ -68,12 +76,23 @@ async function onLogout() {
       <n-dialog-provider>
         <n-layout style="height: 100%">
           <n-layout-header v-if="showChrome" bordered class="app-header">
-            <router-link to="/" class="brand">FragPanel</router-link>
-            <n-space align="center" :size="16">
+            <router-link to="/" class="brand">{{ panelState.name }}</router-link>
+            <n-space align="center" :size="8">
               <n-text v-if="system" depth="3" class="system-info">
                 v{{ system.version }} · 实例 {{ system.instances }} ·
                 运行中 {{ system.running }}
               </n-text>
+              <n-button
+                size="small"
+                quaternary
+                :type="route.name === 'settings' ? 'primary' : 'default'"
+                @click="router.push('/settings')"
+              >
+                <template #icon>
+                  <n-icon><settings-outline /></n-icon>
+                </template>
+                设置
+              </n-button>
               <n-button size="small" quaternary @click="onLogout">
                 <template #icon>
                   <n-icon><log-out-outline /></n-icon>

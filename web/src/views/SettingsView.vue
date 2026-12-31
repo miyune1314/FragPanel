@@ -1,0 +1,282 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import {
+  NAlert,
+  NButton,
+  NCard,
+  NDescriptions,
+  NDescriptionsItem,
+  NForm,
+  NFormItem,
+  NInput,
+  NInputNumber,
+  NSpace,
+  NSpin,
+  useMessage,
+} from 'naive-ui'
+import {
+  ApiError,
+  api,
+  type PanelSettings,
+  type SystemInfo,
+} from '../api/client'
+import SteamCmdCard from '../components/SteamCmdCard.vue'
+
+const message = useMessage()
+
+const loading = ref(true)
+const loadError = ref('')
+const settings = ref<PanelSettings | null>(null)
+const system = ref<SystemInfo | null>(null)
+
+const panelForm = reactive({ panelName: '', sessionTtlHours: 168 as number | null })
+const savingPanel = ref(false)
+
+const passwordForm = reactive({ current: '', next: '', confirm: '' })
+const savingPassword = ref(false)
+const passwordError = ref('')
+
+const uptimeText = computed(() => {
+  const seconds = system.value?.uptimeSeconds
+  if (seconds === undefined) return '—'
+  const days = Math.floor(seconds / 86400)
+  const hours = Math.floor((seconds % 86400) / 3600)
+  const minutes = Math.floor((seconds % 3600) / 60)
+  if (days > 0) return `${days} 天 ${hours} 小时`
+  if (hours > 0) return `${hours} 小时 ${minutes} 分钟`
+  return `${minutes} 分钟`
+})
+
+async function load() {
+  loading.value = true
+  try {
+    loadError.value = ''
+    const [loadedSettings, loadedSystem] = await Promise.all([
+      api.settings(),
+      api.system(),
+    ])
+    settings.value = loadedSettings
+    system.value = loadedSystem
+    panelForm.panelName = loadedSettings.panelName
+    panelForm.sessionTtlHours = loadedSettings.sessionTtlHours
+  } catch (err) {
+    loadError.value = err instanceof Error ? err.message : '加载设置失败'
+  } finally {
+    loading.value = false
+  }
+}
+
+async function onSavePanel() {
+  if (!panelForm.panelName.trim()) {
+    message.warning('请输入面板名称')
+    return
+  }
+  if (
+    !panelForm.sessionTtlHours ||
+    panelForm.sessionTtlHours < 1 ||
+    panelForm.sessionTtlHours > 8760
+  ) {
+    message.warning('会话有效期需在 1–8760 小时之间')
+    return
+  }
+  savingPanel.value = true
+  try {
+    settings.value = await api.updateSettings({
+      panelName: panelForm.panelName.trim(),
+      sessionTtlHours: panelForm.sessionTtlHours,
+    })
+    message.success('面板设置已保存')
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : '保存设置失败')
+  } finally {
+    savingPanel.value = false
+  }
+}
+
+async function onChangePassword() {
+  passwordError.value = ''
+  if (!passwordForm.current) {
+    passwordError.value = '请输入当前密码'
+    return
+  }
+  if (passwordForm.next.length < 6) {
+    passwordError.value = '新密码至少 6 位'
+    return
+  }
+  if (passwordForm.next !== passwordForm.confirm) {
+    passwordError.value = '两次输入的新密码不一致'
+    return
+  }
+  savingPassword.value = true
+  try {
+    await api.changePassword(passwordForm.current, passwordForm.next)
+    passwordForm.current = ''
+    passwordForm.next = ''
+    passwordForm.confirm = ''
+    message.success('管理员密码已修改')
+  } catch (err) {
+    passwordError.value =
+      err instanceof ApiError && err.status === 401
+        ? '当前密码不正确'
+        : err instanceof Error
+          ? err.message
+          : '修改密码失败'
+  } finally {
+    savingPassword.value = false
+  }
+}
+
+onMounted(load)
+</script>
+
+<template>
+  <div>
+    <div class="page-head">
+      <h2 class="page-title">管理后台设置</h2>
+    </div>
+
+    <n-spin :show="loading">
+      <n-alert v-if="loadError" type="error" :bordered="false">
+        {{ loadError }}
+        <n-button size="small" quaternary type="primary" @click="load">重试</n-button>
+      </n-alert>
+
+      <div v-else class="settings-stack">
+        <n-card size="small">
+          <template #header>面板设置</template>
+          <n-form
+            :model="panelForm"
+            label-placement="left"
+            label-width="120"
+            require-mark-placement="right-hanging"
+          >
+            <n-form-item label="面板名称" path="panelName">
+              <n-input
+                v-model:value="panelForm.panelName"
+                placeholder="显示在顶栏的名称"
+                style="width: 320px; max-width: 100%"
+              />
+            </n-form-item>
+            <n-form-item label="会话有效期" path="sessionTtlHours">
+              <n-space align="center" :size="8">
+                <n-input-number
+                  v-model:value="panelForm.sessionTtlHours"
+                  :min="1"
+                  :max="8760"
+                  style="width: 160px"
+                />
+                <span>小时</span>
+              </n-space>
+            </n-form-item>
+          </n-form>
+          <n-space justify="end">
+            <n-button type="primary" :loading="savingPanel" @click="onSavePanel">
+              保存设置
+            </n-button>
+          </n-space>
+          <template #footer>
+            会话有效期对之后的新登录生效，已登录的会话不受影响。
+          </template>
+        </n-card>
+
+        <n-card size="small">
+          <template #header>修改管理员密码</template>
+          <n-alert
+            v-if="passwordError"
+            type="error"
+            :bordered="false"
+            style="margin-bottom: 16px"
+          >
+            {{ passwordError }}
+          </n-alert>
+          <n-form
+            :model="passwordForm"
+            label-placement="left"
+            label-width="120"
+            require-mark-placement="right-hanging"
+            @submit.prevent="onChangePassword"
+          >
+            <n-form-item label="当前密码" path="current">
+              <n-input
+                v-model:value="passwordForm.current"
+                type="password"
+                show-password-on="click"
+                style="width: 320px; max-width: 100%"
+              />
+            </n-form-item>
+            <n-form-item label="新密码" path="next">
+              <n-input
+                v-model:value="passwordForm.next"
+                type="password"
+                show-password-on="click"
+                placeholder="至少 6 位"
+                style="width: 320px; max-width: 100%"
+              />
+            </n-form-item>
+            <n-form-item label="确认新密码" path="confirm">
+              <n-input
+                v-model:value="passwordForm.confirm"
+                type="password"
+                show-password-on="click"
+                style="width: 320px; max-width: 100%"
+                @keyup.enter="onChangePassword"
+              />
+            </n-form-item>
+          </n-form>
+          <n-space justify="end">
+            <n-button
+              type="primary"
+              :loading="savingPassword"
+              @click="onChangePassword"
+            >
+              修改密码
+            </n-button>
+          </n-space>
+        </n-card>
+
+        <steam-cmd-card />
+
+        <n-card size="small">
+          <template #header>系统信息</template>
+          <n-descriptions :column="3" label-placement="left" responsive="screen">
+            <n-descriptions-item label="面板版本">
+              <span class="mono">{{ settings?.version ?? system?.version ?? '—' }}</span>
+            </n-descriptions-item>
+            <n-descriptions-item label="数据目录">
+              <span class="mono">{{ settings?.dataDir ?? '—' }}</span>
+            </n-descriptions-item>
+            <n-descriptions-item label="运行时长">{{ uptimeText }}</n-descriptions-item>
+            <n-descriptions-item label="实例总数">
+              {{ system?.instances ?? '—' }}
+            </n-descriptions-item>
+            <n-descriptions-item label="运行中">
+              {{ system?.running ?? '—' }}
+            </n-descriptions-item>
+          </n-descriptions>
+        </n-card>
+      </div>
+    </n-spin>
+  </div>
+</template>
+
+<style scoped>
+.page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 20px;
+}
+
+.page-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 860px;
+}
+</style>

@@ -22,16 +22,22 @@ import (
 	"github.com/zakonet/FragPanel/internal/webui"
 )
 
-const sessionLifetime = 24 * time.Hour
-
 type session struct{ expires time.Time }
 
 type Server struct {
-	manager  *process.Manager
-	hash     []byte
-	started  time.Time
-	sessions map[string]session
-	sessionM sync.Mutex
+	manager    *process.Manager
+	store      *store.Store
+	dataDir    string
+	hash       []byte
+	started    time.Time
+	settings   store.Settings
+	settingsMu sync.RWMutex
+	sessionTTL time.Duration
+	sessions   map[string]session
+	sessionM   sync.Mutex
+	steam      *steamCMDManager
+	pluginMu   sync.Mutex
+	pluginJobs map[string]PluginJob
 }
 
 func New(dataDir, initialPassword string) (*Server, string, error) {
@@ -64,7 +70,30 @@ func New(dataDir, initialPassword string) (*Server, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	return &Server{manager: manager, hash: hash, started: time.Now(), sessions: make(map[string]session)}, generated, nil
+	settings, err := st.LoadSettings()
+	if errors.Is(err, os.ErrNotExist) {
+		settings = store.Settings{PanelName: "FragPanel", SessionTtlHours: 168}
+	} else if err != nil {
+		return nil, "", err
+	}
+	if strings.TrimSpace(settings.PanelName) == "" {
+		settings.PanelName = "FragPanel"
+	}
+	if settings.SessionTtlHours < 1 || settings.SessionTtlHours > 8760 {
+		settings.SessionTtlHours = 168
+	}
+	managedPath, err := st.LoadManagedSteamCMD()
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, "", err
+	}
+	manager.SetManagedSteamCMD(managedPath)
+	return &Server{
+		manager: manager, store: st, dataDir: st.DataDir(), hash: hash,
+		started: time.Now(), settings: settings,
+		sessionTTL: time.Duration(settings.SessionTtlHours) * time.Hour,
+		sessions:   make(map[string]session), steam: &steamCMDManager{path: managedPath, state: "idle"},
+		pluginJobs: make(map[string]PluginJob),
+	}, generated, nil
 }
 
 func (s *Server) Handler() http.Handler {
@@ -73,6 +102,11 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/logout", s.logout)
 	api.HandleFunc("GET /api/me", s.me)
 	api.HandleFunc("GET /api/system", s.system)
+	api.HandleFunc("GET /api/settings", s.getSettings)
+	api.HandleFunc("PUT /api/settings", s.putSettings)
+	api.HandleFunc("POST /api/settings/password", s.changePassword)
+	api.HandleFunc("GET /api/steamcmd", s.getSteamCMD)
+	api.HandleFunc("POST /api/steamcmd/install", s.installSteamCMD)
 	api.HandleFunc("GET /api/instances", s.listInstances)
 	api.HandleFunc("POST /api/instances", s.createInstance)
 	api.HandleFunc("GET /api/instances/{id}", s.getInstance)
@@ -88,6 +122,15 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/instances/{id}/files", s.listFiles)
 	api.HandleFunc("GET /api/instances/{id}/files/content", s.readFile)
 	api.HandleFunc("PUT /api/instances/{id}/files/content", s.writeFile)
+	api.HandleFunc("POST /api/instances/{id}/setup", s.setupInstance)
+	api.HandleFunc("POST /api/instances/quick-create", s.quickCreateInstance)
+	api.HandleFunc("GET /api/instances/{id}/plugins", s.getPlugins)
+	api.HandleFunc("POST /api/instances/{id}/plugins/metamod/install", s.installMetaMod)
+	api.HandleFunc("POST /api/instances/{id}/plugins/counterstrikesharp/install", s.installCounterStrikeSharp)
+	api.HandleFunc("POST /api/instances/{id}/plugins/upload", s.uploadPlugin)
+	api.HandleFunc("POST /api/instances/{id}/plugins/{name}/enable", s.enablePlugin)
+	api.HandleFunc("POST /api/instances/{id}/plugins/{name}/disable", s.disablePlugin)
+	api.HandleFunc("DELETE /api/instances/{id}/plugins/{name}", s.deletePlugin)
 	spa := webui.Handler()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
@@ -134,17 +177,20 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
+	s.sessionM.Lock()
 	if bcrypt.CompareHashAndPassword(s.hash, []byte(input.Password)) != nil {
+		s.sessionM.Unlock()
 		writeError(w, http.StatusUnauthorized, "invalid password")
 		return
 	}
+	ttl := s.sessionTTL
 	token, err := s.newToken()
 	if err != nil {
+		s.sessionM.Unlock()
 		writeError(w, http.StatusInternalServerError, "could not create session")
 		return
 	}
-	expires := time.Now().Add(sessionLifetime)
-	s.sessionM.Lock()
+	expires := time.Now().Add(ttl)
 	for existingToken, existing := range s.sessions {
 		if time.Now().After(existing.expires) {
 			delete(s.sessions, existingToken)
@@ -154,7 +200,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	s.sessionM.Unlock()
 	http.SetCookie(w, &http.Cookie{
 		Name: "fragpanel_session", Value: token, Path: "/", HttpOnly: true,
-		SameSite: http.SameSiteLaxMode, Expires: expires, MaxAge: int(sessionLifetime.Seconds()),
+		SameSite: http.SameSiteLaxMode, Expires: expires, MaxAge: int(ttl.Seconds()),
 	})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -208,7 +254,7 @@ func (s *Server) system(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version": "0.1.0", "uptimeSeconds": int64(time.Since(s.started).Seconds()),
-		"instances": len(items), "running": running,
+		"instances": len(items), "running": running, "panelName": s.currentSettings().PanelName,
 	})
 }
 

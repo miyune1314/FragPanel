@@ -13,11 +13,62 @@ type Store struct {
 	dir string
 }
 
+type Settings struct {
+	PanelName       string `json:"panelName"`
+	SessionTtlHours int    `json:"sessionTtlHours"`
+}
+
 func New(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, fmt.Errorf("create data directory: %w", err)
 	}
 	return &Store{dir: dir}, nil
+}
+
+func (s *Store) DataDir() string { return s.dir }
+
+func (s *Store) LoadSettings() (Settings, error) {
+	data, err := os.ReadFile(filepath.Join(s.dir, "settings.json"))
+	if err != nil {
+		return Settings{}, err
+	}
+	var value Settings
+	if err := json.Unmarshal(data, &value); err != nil {
+		return Settings{}, fmt.Errorf("decode settings: %w", err)
+	}
+	return value, nil
+}
+
+func (s *Store) SaveSettings(value Settings) error {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	return s.writeAtomic("settings.json", data)
+}
+
+func (s *Store) LoadManagedSteamCMD() (string, error) {
+	data, err := os.ReadFile(filepath.Join(s.dir, "steamcmd.json"))
+	if err != nil {
+		return "", err
+	}
+	var value struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(data, &value); err != nil {
+		return "", fmt.Errorf("decode managed SteamCMD path: %w", err)
+	}
+	return value.Path, nil
+}
+
+func (s *Store) SaveManagedSteamCMD(path string) error {
+	data, err := json.Marshal(struct {
+		Path string `json:"path"`
+	}{Path: path})
+	if err != nil {
+		return err
+	}
+	return s.writeAtomic("steamcmd.json", data)
 }
 
 func (s *Store) LoadInstances() ([]instance.Instance, error) {

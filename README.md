@@ -7,11 +7,17 @@ One Go binary with the frontend embedded — no database, no Docker required.
 
 - Administrator login (single admin, bcrypt-hashed password)
 - Multiple server instances: start, stop, restart
-- SteamCMD install / update (app 730) with live output
+- One-click SteamCMD download and CS2 install / update (app 730)
+  with live output
+- Quick-create wizard: generates `server.cfg`, launch arguments and
+  walks through GSLT setup
 - RCON console
 - Live log streaming (SSE)
 - Config file editing (`server.cfg` and friends)
 - Player count and current map via RCON `status`
+- Plugin management: one-click MetaMod and CounterStrikeSharp install,
+  plugin upload, enable / disable / delete
+- Admin settings page: panel name, session lifetime, password change
 
 ## Quick start
 

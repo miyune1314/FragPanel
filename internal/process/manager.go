@@ -38,10 +38,11 @@ type runtime struct {
 }
 
 type Manager struct {
-	mu      sync.Mutex
-	items   map[string]*runtime
-	store   *store.Store
-	maxLogs int
+	mu              sync.Mutex
+	items           map[string]*runtime
+	store           *store.Store
+	maxLogs         int
+	managedSteamCMD string
 }
 
 func NewManager(s *store.Store) (*Manager, error) {
@@ -60,6 +61,14 @@ func NewManager(s *store.Store) (*Manager, error) {
 		return nil, err
 	}
 	return m, nil
+}
+
+// SetManagedSteamCMD configures the binary used when an instance keeps the
+// default SteamCMD command name.
+func (m *Manager) SetManagedSteamCMD(path string) {
+	m.mu.Lock()
+	m.managedSteamCMD = path
+	m.mu.Unlock()
 }
 
 func (m *Manager) snapshotLocked(rt *runtime) instance.Instance {
@@ -151,6 +160,16 @@ func (m *Manager) Create(item instance.Instance) (instance.Instance, error) {
 }
 
 func (m *Manager) Update(id string, item instance.Instance) (instance.Instance, error) {
+	return m.updateConfig(id, item, true)
+}
+
+// UpdateSetup stores the auto-setup fields exactly, including clearing a
+// previously configured RCON password.
+func (m *Manager) UpdateSetup(id string, item instance.Instance) (instance.Instance, error) {
+	return m.updateConfig(id, item, false)
+}
+
+func (m *Manager) updateConfig(id string, item instance.Instance, keepEmptyRCON bool) (instance.Instance, error) {
 	if strings.TrimSpace(item.Name) == "" || strings.TrimSpace(item.Dir) == "" {
 		return instance.Instance{}, errors.New("name and dir are required")
 	}
@@ -167,7 +186,7 @@ func (m *Manager) Update(id string, item instance.Instance) (instance.Instance, 
 	if rt.instance.Status != "stopped" {
 		return instance.Instance{}, ErrConflict
 	}
-	if item.RCONPassword == "" {
+	if keepEmptyRCON && item.RCONPassword == "" {
 		item.RCONPassword = rt.instance.RCONPassword
 	}
 	item.ID, item.Status = id, "stopped"
@@ -358,7 +377,13 @@ func (m *Manager) UpdateFiles(id string) (instance.Instance, error) {
 		return instance.Instance{}, ErrConflict
 	}
 	i := m.snapshotLocked(rt)
-	cmd := exec.Command(i.SteamCMDPath, "+login", "anonymous", "+force_install_dir", i.Dir, "+app_update", "730", "validate", "+quit")
+	steamcmd := i.SteamCMDPath
+	if steamcmd == "" || steamcmd == "steamcmd" {
+		if info, err := os.Stat(m.managedSteamCMD); m.managedSteamCMD != "" && err == nil && info.Mode().IsRegular() {
+			steamcmd = m.managedSteamCMD
+		}
+	}
+	cmd := exec.Command(steamcmd, "+login", "anonymous", "+force_install_dir", i.Dir, "+app_update", "730", "validate", "+quit")
 	cmd.Dir = i.Dir
 	writer := &lineWriter{emit: func(line string) { m.append(id, line) }}
 	cmd.Stdout, cmd.Stderr = writer, writer

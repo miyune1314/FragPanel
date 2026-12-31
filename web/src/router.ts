@@ -3,6 +3,7 @@ import { api, authState, setUnauthorizedHandler } from './api/client'
 import LoginView from './views/LoginView.vue'
 import InstanceListView from './views/InstanceListView.vue'
 import InstanceDetailView from './views/InstanceDetailView.vue'
+import SettingsView from './views/SettingsView.vue'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -15,6 +16,7 @@ const router = createRouter({
       component: InstanceDetailView,
       props: true,
     },
+    { path: '/settings', name: 'settings', component: SettingsView },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
 })

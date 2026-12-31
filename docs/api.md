@@ -106,3 +106,77 @@ it (no `..`, no absolute paths). Only text files up to 1 MiB.
 
 Everything outside `/api/` serves the embedded SPA; unknown paths fall back
 to `index.html`.
+
+## SteamCMD management
+
+- `GET /api/steamcmd` →
+  `{"installed": true, "path": "/data/steamcmd/steamcmd.sh", "state": "idle", "message": ""}`
+  `state`: `idle` | `downloading` | `extracting` | `done` | `error`.
+- `POST /api/steamcmd/install` body `{"dir": ""}` (empty = `<data>/steamcmd`)
+  → `202` same shape; downloads the official package for the host OS
+  (Linux `steamcmd_linux.tar.gz`, Windows `steamcmd.zip` from
+  `steamcdn-a.akamaihd.net/client/installer/`), extracts it, marks the
+  binary executable. Poll `GET /api/steamcmd` for completion.
+  When an instance has `steamcmdPath` empty or `"steamcmd"` and a managed
+  SteamCMD is installed, updates use the managed one.
+
+## Server auto-setup
+
+- `POST /api/instances/{id}/setup` body:
+  `{"hostname": "...", "map": "de_dust2", "maxPlayers": 10, "gslt": "...",
+    "rconPassword": "...", "serverPassword": "", "gameType": 0, "gameMode": 1}`
+  Generates `game/csgo/cfg/server.cfg` and `autoexec.cfg` (creating dirs),
+  stores gslt/rconPassword on the instance, sets launch args to
+  `-dedicated -port <port> +game_type <t> +game_mode <m> +map <map>`
+  plus `+sv_setsteamaccount` / `-usercon +rcon_password` when set.
+  → updated `Instance`.
+- `POST /api/instances/quick-create` body: create fields plus the setup
+  fields plus `{"install": true}` → `201 Instance`. Creates the instance,
+  runs setup, and when `install` is true kicks off the SteamCMD update
+  (status `updating`) in the background.
+
+## Panel settings (admin backend)
+
+- `GET /api/settings` →
+  `{"panelName": "FragPanel", "sessionTtlHours": 168, "version": "0.1.0",
+    "dataDir": "./data"}`
+- `PUT /api/settings` body `{"panelName": "...", "sessionTtlHours": 168}`
+  → same shape. Persisted in the data directory. Session TTL applies to
+  new logins. `GET /api/system` also returns `panelName`.
+- `POST /api/settings/password` body `{"current": "...", "new": "..."}`
+  → `{"ok": true}`; `401` when current is wrong, `400` when new < 6 chars.
+
+## Plugins (MetaMod / CounterStrikeSharp)
+
+Per instance, under `<dir>/game/csgo/addons/`.
+
+- `GET /api/instances/{id}/plugins` →
+  ```json
+  {
+    "metamod": {"installed": true},
+    "counterStrikeSharp": {"installed": true},
+    "job": {"state": "idle", "target": "", "message": ""},
+    "plugins": [{"name": "MyPlugin", "enabled": true, "size": 12345}]
+  }
+  ```
+  Plugins are directories under `addons/counterstrikesharp/plugins/`;
+  disabled ones live under `plugins/disabled/`.
+- `POST /api/instances/{id}/plugins/metamod/install` → `202` plugins shape.
+  Downloads the latest MetaMod:Source 2.0 dev build for the host OS,
+  extracts into `game/csgo/`, and patches `game/csgo/gameinfo.gi`
+  SearchPaths with `Game csgo/addons/metamod` when missing.
+- `POST /api/instances/{id}/plugins/counterstrikesharp/install` → `202`.
+  Downloads the latest `counterstrikesharp-with-runtime-<os>` asset from
+  GitHub releases of `roflmuffin/CounterStrikeSharp`, extracts into
+  `game/csgo/`. Requires MetaMod (install it first; `409` otherwise).
+- `POST /api/instances/{id}/plugins/{name}/enable` / `/disable`
+  → plugins shape (moves the directory).
+- `DELETE /api/instances/{id}/plugins/{name}` → plugins shape.
+- `POST /api/instances/{id}/plugins/upload` multipart form field `file`
+  (a `.zip`): extracts into `addons/counterstrikesharp/plugins/`
+  with zip-slip protection → plugins shape.
+
+Install jobs run in the background; `job.state` is
+`idle` | `downloading` | `extracting` | `done` | `error`, `job.target` is
+`metamod` | `counterstrikesharp`. Only one job per instance at a time
+(`409` when busy). Plugin names are validated (no path separators).

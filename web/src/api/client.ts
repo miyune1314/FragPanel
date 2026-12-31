@@ -43,7 +43,81 @@ export interface SystemInfo {
   uptimeSeconds: number
   instances: number
   running: number
+  panelName?: string
 }
+
+export type JobState = 'idle' | 'downloading' | 'extracting' | 'done' | 'error'
+
+export interface SteamCmdStatus {
+  installed: boolean
+  path: string
+  state: JobState
+  message: string
+}
+
+/** Server auto-setup fields (POST /setup and /quick-create). */
+export interface SetupInput {
+  hostname: string
+  map: string
+  maxPlayers: number
+  gslt: string
+  rconPassword: string
+  serverPassword: string
+  gameType: number
+  gameMode: number
+}
+
+export interface QuickCreateInput extends InstanceInput, SetupInput {
+  install: boolean
+}
+
+export interface PanelSettings {
+  panelName: string
+  sessionTtlHours: number
+  version: string
+  dataDir: string
+}
+
+export interface PluginEntry {
+  name: string
+  enabled: boolean
+  size: number
+}
+
+export interface PluginsInfo {
+  metamod: { installed: boolean }
+  counterStrikeSharp: { installed: boolean }
+  job: { state: JobState; target: string; message: string }
+  plugins: PluginEntry[]
+}
+
+export const MAP_OPTIONS = [
+  'de_dust2',
+  'de_mirage',
+  'de_inferno',
+  'de_nuke',
+  'de_ancient',
+  'de_anubis',
+  'de_vertigo',
+].map((map) => ({ label: map, value: map }))
+
+export interface GameModeOption {
+  label: string
+  value: string
+  gameType: number
+  gameMode: number
+}
+
+export const GAME_MODES: GameModeOption[] = [
+  { label: '竞技', value: 'competitive', gameType: 0, gameMode: 1 },
+  { label: '休闲', value: 'casual', gameType: 0, gameMode: 0 },
+  { label: '死斗', value: 'deathmatch', gameType: 1, gameMode: 2 },
+]
+
+/** Panel display name, refreshed from /api/system and the settings page. */
+export const panelState = reactive({
+  name: 'FragPanel',
+})
 
 export interface ConfigFile {
   path: string
@@ -77,7 +151,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     res = await fetch(path, {
       ...init,
       headers: {
-        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+        // FormData sets its own multipart Content-Type with boundary.
+        ...(init?.body && !(init.body instanceof FormData)
+          ? { 'Content-Type': 'application/json' }
+          : {}),
         ...init?.headers,
       },
     })
@@ -135,8 +212,38 @@ export const api = {
     return authState.authenticated
   },
 
-  system(): Promise<SystemInfo> {
-    return request<SystemInfo>('/api/system')
+  async system(): Promise<SystemInfo> {
+    const info = await request<SystemInfo>('/api/system')
+    if (info.panelName) panelState.name = info.panelName
+    return info
+  },
+
+  steamcmd(): Promise<SteamCmdStatus> {
+    return request<SteamCmdStatus>('/api/steamcmd')
+  },
+
+  installSteamCmd(dir = ''): Promise<SteamCmdStatus> {
+    return post<SteamCmdStatus>('/api/steamcmd/install', { dir })
+  },
+
+  settings(): Promise<PanelSettings> {
+    return request<PanelSettings>('/api/settings')
+  },
+
+  async updateSettings(input: {
+    panelName: string
+    sessionTtlHours: number
+  }): Promise<PanelSettings> {
+    const settings = await request<PanelSettings>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    })
+    if (settings.panelName) panelState.name = settings.panelName
+    return settings
+  },
+
+  changePassword(current: string, next: string): Promise<{ ok: boolean }> {
+    return post('/api/settings/password', { current, new: next })
   },
 
   async listInstances(): Promise<Instance[]> {
@@ -216,6 +323,68 @@ export const api = {
       body: JSON.stringify({ path, content }),
     })
   },
+
+  quickCreate(input: QuickCreateInput): Promise<Instance> {
+    return post<Instance>('/api/instances/quick-create', input)
+  },
+
+  setupInstance(id: string, input: SetupInput): Promise<Instance> {
+    return post<Instance>(`/api/instances/${encodeURIComponent(id)}/setup`, input)
+  },
+
+  plugins(id: string): Promise<PluginsInfo> {
+    return request<PluginsInfo>(`/api/instances/${encodeURIComponent(id)}/plugins`)
+  },
+
+  installMetamod(id: string): Promise<PluginsInfo> {
+    return post<PluginsInfo>(
+      `/api/instances/${encodeURIComponent(id)}/plugins/metamod/install`,
+    )
+  },
+
+  installCounterStrikeSharp(id: string): Promise<PluginsInfo> {
+    return post<PluginsInfo>(
+      `/api/instances/${encodeURIComponent(id)}/plugins/counterstrikesharp/install`,
+    )
+  },
+
+  setPluginEnabled(
+    id: string,
+    name: string,
+    enabled: boolean,
+  ): Promise<PluginsInfo> {
+    return post<PluginsInfo>(
+      `/api/instances/${encodeURIComponent(id)}/plugins/${encodeURIComponent(name)}/${enabled ? 'enable' : 'disable'}`,
+    )
+  },
+
+  deletePlugin(id: string, name: string): Promise<PluginsInfo> {
+    return request(
+      `/api/instances/${encodeURIComponent(id)}/plugins/${encodeURIComponent(name)}`,
+      { method: 'DELETE' },
+    )
+  },
+
+  uploadPlugin(id: string, file: File): Promise<PluginsInfo> {
+    const form = new FormData()
+    form.append('file', file)
+    return request<PluginsInfo>(
+      `/api/instances/${encodeURIComponent(id)}/plugins/upload`,
+      { method: 'POST', body: form },
+    )
+  },
+}
+
+export const JOB_STATE_LABELS: Record<JobState, string> = {
+  idle: '空闲',
+  downloading: '下载中',
+  extracting: '解压中',
+  done: '已完成',
+  error: '出错',
+}
+
+export function isJobBusy(state: JobState): boolean {
+  return state === 'downloading' || state === 'extracting'
 }
 
 export const STATUS_LABELS: Record<InstanceStatus, string> = {

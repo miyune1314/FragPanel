@@ -13,11 +13,12 @@ import {
   NText,
   useMessage,
 } from 'naive-ui'
-import { AddOutline, RefreshOutline } from '@vicons/ionicons5'
+import { AddOutline, FlashOutline, RefreshOutline } from '@vicons/ionicons5'
 import { api, type Instance } from '../api/client'
 import StatusTag from '../components/StatusTag.vue'
 import InstanceActions from '../components/InstanceActions.vue'
 import InstanceFormModal from '../components/InstanceFormModal.vue'
+import QuickCreateModal from '../components/QuickCreateModal.vue'
 
 const router = useRouter()
 const message = useMessage()
@@ -25,6 +26,7 @@ const message = useMessage()
 const instances = ref<Instance[]>([])
 const loading = ref(true)
 const showCreate = ref(false)
+const showQuickCreate = ref(false)
 let timer: number | undefined
 
 async function load(silent = false) {
@@ -48,6 +50,15 @@ function onUpdated(updated: Instance) {
 function onCreated(created: Instance) {
   instances.value.push(created)
   message.success(`实例「${created.name}」已创建`)
+}
+
+function onQuickCreated(created: Instance) {
+  message.success(
+    created.status === 'updating'
+      ? `实例「${created.name}」已创建，正在安装 CS2，进度见日志`
+      : `实例「${created.name}」已创建并完成配置`,
+  )
+  void router.push(`/instances/${created.id}`)
 }
 
 function playersText(inst: Instance): string {
@@ -76,11 +87,17 @@ onBeforeUnmount(() => window.clearInterval(timer))
           </template>
           刷新
         </n-button>
-        <n-button type="primary" @click="showCreate = true">
+        <n-button @click="showCreate = true">
           <template #icon>
             <n-icon><add-outline /></n-icon>
           </template>
           新建实例
+        </n-button>
+        <n-button type="primary" @click="showQuickCreate = true">
+          <template #icon>
+            <n-icon><flash-outline /></n-icon>
+          </template>
+          快速创建
         </n-button>
       </n-space>
     </div>
@@ -88,11 +105,16 @@ onBeforeUnmount(() => window.clearInterval(timer))
     <n-spin :show="loading && instances.length === 0">
       <n-empty
         v-if="!loading && instances.length === 0"
-        description="还没有实例。新建一个，填好安装目录后即可启动或更新。"
+        description="还没有实例。用「快速创建」向导几步配好一台 CS2 服务器，或手动新建。"
         style="padding: 64px 0"
       >
         <template #extra>
-          <n-button type="primary" @click="showCreate = true">新建实例</n-button>
+          <n-space :size="8">
+            <n-button @click="showCreate = true">新建实例</n-button>
+            <n-button type="primary" @click="showQuickCreate = true">
+              快速创建
+            </n-button>
+          </n-space>
         </template>
       </n-empty>
 
@@ -146,6 +168,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
       :instance="null"
       @saved="onCreated"
     />
+    <quick-create-modal v-model:show="showQuickCreate" @created="onQuickCreated" />
   </div>
 </template>
 
