@@ -17,12 +17,14 @@ import {
 import {
   ApiError,
   api,
+  roleAtLeast,
   type PanelSettings,
   type SystemInfo,
 } from '../api/client'
 import SteamCmdCard from '../components/SteamCmdCard.vue'
 
 const message = useMessage()
+const isAdmin = computed(() => roleAtLeast('admin'))
 
 const loading = ref(true)
 const loadError = ref('')
@@ -51,14 +53,18 @@ async function load() {
   loading.value = true
   try {
     loadError.value = ''
+    // Panel settings are admin-only; other roles only get the
+    // change-own-password card below.
     const [loadedSettings, loadedSystem] = await Promise.all([
-      api.settings(),
+      isAdmin.value ? api.settings() : Promise.resolve(null),
       api.system(),
     ])
     settings.value = loadedSettings
     system.value = loadedSystem
-    panelForm.panelName = loadedSettings.panelName
-    panelForm.sessionTtlHours = loadedSettings.sessionTtlHours
+    if (loadedSettings) {
+      panelForm.panelName = loadedSettings.panelName
+      panelForm.sessionTtlHours = loadedSettings.sessionTtlHours
+    }
   } catch (err) {
     loadError.value = err instanceof Error ? err.message : '加载设置失败'
   } finally {
@@ -113,7 +119,7 @@ async function onChangePassword() {
     passwordForm.current = ''
     passwordForm.next = ''
     passwordForm.confirm = ''
-    message.success('管理员密码已修改')
+    message.success('密码已修改，其他登录会话已失效')
   } catch (err) {
     passwordError.value =
       err instanceof ApiError && err.status === 401
@@ -132,7 +138,7 @@ onMounted(load)
 <template>
   <div>
     <div class="page-head fp-enter">
-      <h2 class="page-title">管理后台设置</h2>
+      <h2 class="page-title">{{ isAdmin ? '管理后台设置' : '设置' }}</h2>
     </div>
 
     <n-spin :show="loading">
@@ -142,7 +148,7 @@ onMounted(load)
       </n-alert>
 
       <div v-else class="settings-stack fp-stagger">
-        <n-card size="small">
+        <n-card v-if="isAdmin" size="small">
           <template #header>面板设置</template>
           <n-form
             :model="panelForm"
@@ -180,7 +186,7 @@ onMounted(load)
         </n-card>
 
         <n-card size="small">
-          <template #header>修改管理员密码</template>
+          <template #header>修改我的密码</template>
           <n-alert
             v-if="passwordError"
             type="error"
@@ -234,9 +240,9 @@ onMounted(load)
           </n-space>
         </n-card>
 
-        <steam-cmd-card />
+        <steam-cmd-card v-if="isAdmin" />
 
-        <n-card size="small">
+        <n-card v-if="isAdmin" size="small">
           <template #header>系统信息</template>
           <n-descriptions :column="3" label-placement="left" responsive="screen">
             <n-descriptions-item label="面板版本">

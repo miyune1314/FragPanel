@@ -7,21 +7,27 @@ import { ApiError, api } from '../api/client'
 const route = useRoute()
 const router = useRouter()
 
+const username = ref('admin')
 const password = ref('')
 const loading = ref(false)
 const error = ref('')
 const errorShake = ref(0)
 
 async function onSubmit() {
+  if (!username.value.trim()) {
+    error.value = '请输入用户名'
+    errorShake.value += 1
+    return
+  }
   if (!password.value) {
-    error.value = '请输入管理员密码'
+    error.value = '请输入密码'
     errorShake.value += 1
     return
   }
   loading.value = true
   error.value = ''
   try {
-    await api.login(password.value)
+    await api.login(username.value, password.value)
     const redirect =
       typeof route.query.redirect === 'string' ? route.query.redirect : '/'
     await router.push(redirect)
@@ -29,7 +35,7 @@ async function onSubmit() {
     errorShake.value += 1
     error.value =
       err instanceof ApiError && err.status === 401
-        ? '密码不正确'
+        ? '用户名或密码不正确'
         : err instanceof Error
           ? err.message
           : '登录失败'
@@ -55,7 +61,19 @@ async function onSubmit() {
         {{ error }}
       </n-alert>
       <n-form style="margin-top: 20px" @submit.prevent="onSubmit">
-        <n-form-item label="管理员密码" :show-feedback="false">
+        <n-form-item label="用户名" :show-feedback="false">
+          <n-input
+            v-model:value="username"
+            placeholder="admin"
+            autocomplete="username"
+            @keyup.enter="onSubmit"
+          />
+        </n-form-item>
+        <n-form-item
+          label="密码"
+          :show-feedback="false"
+          style="margin-top: 12px"
+        >
           <n-input
             v-model:value="password"
             type="password"

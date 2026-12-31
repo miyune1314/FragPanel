@@ -179,6 +179,16 @@ export const ROLE_LABELS: Record<Role, string> = {
   viewer: '只读',
 }
 
+export const ROLE_OPTIONS: { label: string; value: Role }[] = (
+  ['admin', 'operator', 'viewer'] as Role[]
+).map((role) => ({ label: ROLE_LABELS[role], value: role }))
+
+/** Panel account as returned by /api/users (never includes the hash). */
+export interface PanelUser {
+  username: string
+  role: Role
+}
+
 const ROLE_RANK: Record<Role, number> = { viewer: 1, operator: 2, admin: 3 }
 
 /**
@@ -264,8 +274,9 @@ function post<T>(path: string, body?: unknown): Promise<T> {
 }
 
 export const api = {
-  async login(password: string): Promise<void> {
+  async login(username: string, password: string): Promise<void> {
     const body = await post<{ username?: string; role?: Role }>('/api/login', {
+      username: username.trim() || 'admin',
       password,
     })
     applySession(body)
@@ -326,6 +337,37 @@ export const api = {
 
   changePassword(current: string, next: string): Promise<{ ok: boolean }> {
     return post('/api/settings/password', { current, new: next })
+  },
+
+  /** User accounts (admin only). */
+  async listUsers(): Promise<PanelUser[]> {
+    const body = await request<{ users: PanelUser[] }>('/api/users')
+    return body.users ?? []
+  },
+
+  createUser(input: {
+    username: string
+    password: string
+    role: Role
+  }): Promise<PanelUser> {
+    return post<PanelUser>('/api/users', input)
+  },
+
+  /** Change role and/or reset password; at least one field is required. */
+  updateUser(
+    username: string,
+    input: { role?: Role; password?: string },
+  ): Promise<PanelUser> {
+    return request<PanelUser>(`/api/users/${encodeURIComponent(username)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    })
+  },
+
+  deleteUser(username: string): Promise<{ ok: boolean }> {
+    return request(`/api/users/${encodeURIComponent(username)}`, {
+      method: 'DELETE',
+    })
   },
 
   async listInstances(): Promise<Instance[]> {
