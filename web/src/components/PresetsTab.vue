@@ -86,7 +86,7 @@ onMounted(load)
       />
       <n-grid v-else :x-gap="14" :y-gap="14" cols="1 s:2 l:3" responsive="screen">
         <n-grid-item v-for="preset in presets" :key="preset.key">
-          <n-card size="small" style="height: 100%">
+          <n-card size="small" class="preset-card" style="height: 100%">
             <template #header>{{ preset.name }}</template>
             <n-text depth="2" style="font-size: 13px; display: block; min-height: 40px">
               {{ preset.description || '暂无说明。' }}
@@ -113,3 +113,13 @@ onMounted(load)
     </n-spin>
   </div>
 </template>
+
+<style scoped>
+.preset-card {
+  display: flex;
+  flex-direction: column;
+}
+.preset-card :deep(.n-card__content) {
+  flex: 1;
+}
+</style>

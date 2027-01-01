@@ -269,7 +269,6 @@ onBeforeUnmount(() => {
             hoverable
             class="instance-card"
             tabindex="0"
-            :title="`打开「${inst.name}」详情`"
             role="button"
             :aria-label="`打开实例 ${inst.name} 的详情`"
             @click="openDetail(inst)"
@@ -377,15 +376,7 @@ onBeforeUnmount(() => {
             </div>
             <template #footer>
               <div class="card-foot" @click.stop>
-                <instance-actions :instance="inst" @updated="onUpdated" />
-                <n-button
-                  size="small"
-                  quaternary
-                  type="primary"
-                  @click="openDetail(inst)"
-                >
-                  详情
-                </n-button>
+<instance-actions :instance="inst" @updated="onUpdated" />
               </div>
             </template>
           </n-card>
@@ -557,6 +548,48 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+}
+.card-foot > :first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.card-foot :deep(.n-space) {
+  max-width: 100%;
+  flex-wrap: nowrap !important;
+}
+.card-foot :deep(.n-button) {
+  padding-left: 10px;
+  padding-right: 10px;
+}
+.card-foot > .n-button {
+  flex: 0 0 auto;
+}
+@media (max-width: 720px) {
+  /* Five equal buttons on one row instead of 详情 wrapping alone. */
+  .card-foot {
+    gap: 6px;
+  }
+  .card-foot :deep(.n-space) {
+    display: flex;
+    gap: 6px;
+    flex-wrap: nowrap !important;
+    width: 100%;
+  }
+  .card-foot :deep(.n-space > div) {
+    flex: 1 1 0;
+    min-width: 0;
+    margin: 0 !important;
+  }
+  .card-foot .n-button {
+    width: 100%;
+    padding-left: 2px;
+    padding-right: 2px;
+    font-size: 13px;
+  }
+  .card-foot > .n-button {
+    flex: 1 1 0;
+    width: auto;
+  }
 }
 </style>

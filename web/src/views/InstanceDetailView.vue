@@ -403,9 +403,9 @@ onBeforeUnmount(() => {
                 {{ instance.serverVersion ?? '—' }}
               </span>
             </div>
-            <div class="band-item">
+            <div class="band-item band-item-wide">
               <n-text depth="3" class="band-label">连接地址</n-text>
-              <span class="band-value">
+              <span class="band-value band-connect">
                 <span class="mono">{{ connectAddress(instance.port) }}</span>
                 <n-button
                   size="tiny"
@@ -582,29 +582,6 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 720px) {
-  .detail-head {
-    gap: 10px;
-    margin-bottom: 14px;
-  }
-  .detail-title {
-    font-size: 18px;
-  }
-  .status-band {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px 14px;
-  }
-  .band-value {
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-}
-@media (max-width: 340px) {
-  .status-band {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
 .args {
   word-break: break-all;
   font-size: 12.5px;
@@ -639,4 +616,37 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+@media (max-width: 720px) {
+  .detail-head {
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  .detail-title {
+    font-size: 18px;
+  }
+  .status-band {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 14px;
+  }
+  .band-value {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+.band-item-wide {
+  grid-column: span 2;
+}
+.band-connect {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+.band-connect .n-button {
+  flex: 0 0 auto;
+}
+@media (max-width: 340px) {
+  .status-band {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 </style>

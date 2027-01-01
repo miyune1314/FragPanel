@@ -709,4 +709,10 @@ onBeforeUnmount(() => {
     height: 62dvh;
   }
 }
+@media (max-width: 720px) {
+  .log-view {
+    height: 58vh;
+    height: 58dvh;
+  }
+}
 </style>

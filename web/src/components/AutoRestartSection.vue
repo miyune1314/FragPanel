@@ -88,7 +88,7 @@ onMounted(load)
           :max="100"
           :disabled="!canEdit || !form.enabled"
           size="small"
-          style="width: 96px"
+          class="restart-num" style="width: 96px"
         />
         <n-text depth="3" style="font-size: 12.5px">次 /</n-text>
         <n-input-number
@@ -97,7 +97,7 @@ onMounted(load)
           :max="1440"
           :disabled="!canEdit || !form.enabled"
           size="small"
-          style="width: 96px"
+          class="restart-num" style="width: 96px"
         />
         <n-text depth="3" style="font-size: 12.5px">分钟</n-text>
       </n-space>
@@ -117,3 +117,11 @@ onMounted(load)
     </n-space>
   </n-spin>
 </template>
+
+<style scoped>
+@media (max-width: 720px) {
+  .restart-num {
+    width: 76px !important;
+  }
+}
+</style>

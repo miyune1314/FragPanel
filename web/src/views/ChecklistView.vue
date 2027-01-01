@@ -580,4 +580,21 @@ function formatGeneratedAt(value: string): string {
 .fix-command .n-button {
   flex-shrink: 0;
 }
+@media (max-width: 720px) {
+  .hint-command {
+    display: flex;
+    align-items: flex-start;
+    width: 100%;
+  }
+  .hint-command code {
+    flex: 1;
+    min-width: 0;
+  }
+  .hint-command .n-button {
+    flex-shrink: 0;
+  }
+  .checklist-body {
+    flex: 1;
+  }
+}
 </style>
