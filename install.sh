@@ -790,8 +790,9 @@ unit_path=/etc/systemd/system/fragpanel.service
 if ! cat > "$unit_path" <<EOF
 [Unit]
 Description=FragPanel CS2 server management panel
-After=network-online.target
-Wants=network-online.target
+# Ordering only: do not pull in network-online.target, whose wait-online
+# service can block startup for ~120s on hosts where it never completes.
+After=network.target
 
 [Service]
 Type=simple

@@ -3,6 +3,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NIcon, NInput, NSpace, NSwitch, NText, useMessage } from 'naive-ui'
 import { SearchOutline } from '@vicons/ionicons5'
 import { featuresApi } from '../api/features'
+import { copyToClipboard } from '../utils/clipboard'
+import { classifyLine, formatClock, highlightSegments } from '../utils/console'
 
 const props = defineProps<{ instanceId: string }>()
 
@@ -29,6 +31,49 @@ const query = ref('')
 const searching = ref(false)
 // Non-null while showing server-side search results instead of the live tail.
 const searchResults = ref<LogLine[] | null>(null)
+const atBottom = ref(true)
+const paused = ref(false)
+let pendingLines: LogLine[] = []
+let flushQueued = false
+
+function flushPending() {
+  flushQueued = false
+  if (!pendingLines.length) return
+  lines.value.push(...pendingLines)
+  pendingLines = []
+  if (lines.value.length > MAX_LINES) {
+    lines.value.splice(0, lines.value.length - MAX_LINES)
+  }
+  if (autoScroll.value && !paused.value) void scrollToBottom()
+}
+
+function queueLine(data: LogLine) {
+  pendingLines.push(data)
+  if (!flushQueued) {
+    flushQueued = true
+    // Batch bursts (SteamCMD output) into one render per frame.
+    requestAnimationFrame(flushPending)
+  }
+}
+
+function onScroll() {
+  const el = container.value
+  if (!el) return
+  atBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 40
+  // Scrolling up to read history pauses the tail; back at bottom resumes.
+  if (!atBottom.value) paused.value = true
+  else paused.value = false
+}
+
+async function copyVisible() {
+  const text = visibleLines.value
+    .map((entry) => `[${formatClock(entry.ts)}] ${entry.line}`)
+    .join('\n')
+  if (!text) return
+  const ok = await copyToClipboard(text)
+  if (ok) message.success('已复制可见日志')
+  else message.error('复制失败，请手动选择')
+}
 
 const visibleLines = computed<LogLine[]>(() => {
   if (searchResults.value) return searchResults.value
@@ -80,11 +125,7 @@ let stopped = false
 let knownKeys = new Set<string>()
 const lineKey = (entry: LogLine) => `${entry.ts}\u0000${entry.line}`
 
-function formatTime(ts: number): string {
-  const d = new Date(ts)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-}
+const formatTime = formatClock
 
 async function scrollToBottom() {
   await nextTick()
@@ -119,11 +160,7 @@ function connect() {
       const data = JSON.parse(event.data as string) as LogLine
       if (replaying && knownKeys.has(lineKey(data))) return
       data.fresh = !replaying
-      lines.value.push(data)
-      if (lines.value.length > MAX_LINES) {
-        lines.value.splice(0, lines.value.length - MAX_LINES)
-      }
-      if (autoScroll.value) void scrollToBottom()
+      queueLine(data)
     } catch {
       // Ignore malformed events (keepalives arrive as comments, not data).
     }
@@ -252,10 +289,14 @@ onBeforeUnmount(() => {
         <n-text v-if="matchText" depth="3" style="font-size: 12.5px">
           {{ matchText }}
         </n-text>
+        <n-button size="small" quaternary :disabled="!visibleLines.length" @click="copyVisible">
+          复制
+        </n-button>
         <n-button size="small" quaternary @click="clear">清空显示</n-button>
       </n-space>
     </div>
-    <div ref="container" class="log-view mono">
+    <div class="log-wrap">
+    <div ref="container" class="log-view mono" @scroll.passive="onScroll">
       <div v-if="visibleLines.length === 0" class="log-empty">
         {{
           query.trim()
@@ -263,10 +304,25 @@ onBeforeUnmount(() => {
             : '暂无日志。启动或更新实例后，输出会实时显示在这里。'
         }}
       </div>
-      <div v-for="(entry, i) in visibleLines" :key="i" class="log-line" :class="{ fresh: entry.fresh }">
+      <div
+        v-for="(entry, i) in visibleLines"
+        :key="i"
+        class="log-line"
+        :class="[`lvl-${classifyLine(entry.line)}`, { fresh: entry.fresh }]"
+      >
         <span class="log-ts">{{ formatTime(entry.ts) }}</span>
-        <span>{{ entry.line }}</span>
+        <span><template v-for="(seg, j) in highlightSegments(entry.line, query)" :key="j"><mark v-if="seg.hit" class="log-hit">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template></span>
       </div>
+    </div>
+    <n-button
+      v-if="!atBottom"
+      class="log-bottom-btn"
+      size="small"
+      type="primary"
+      @click="paused = false; scrollToBottom()"
+    >
+      回到底部{{ paused ? '（已暂停滚动）' : '' }}
+    </n-button>
     </div>
   </div>
 </template>
@@ -309,8 +365,21 @@ onBeforeUnmount(() => {
   }
 }
 
+.log-wrap {
+  position: relative;
+}
+
+.log-bottom-btn {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+}
+
 .log-view {
   height: 480px;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   overflow-y: auto;
   padding: 12px 14px;
   border: 1px solid rgba(128, 128, 128, 0.25);
@@ -327,6 +396,41 @@ onBeforeUnmount(() => {
   padding: 0 4px;
   margin: 0 -4px;
   border-radius: 3px;
+  /* Skip off-screen lines: keeps 2000-line tails smooth on phones. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 20px;
+}
+
+.log-line.lvl-error {
+  color: #ff9d9d;
+  background: rgba(208, 48, 80, 0.12);
+}
+.log-line.lvl-warn {
+  color: #ffd479;
+}
+.log-line.lvl-chat {
+  color: #9be7c4;
+}
+.log-line.lvl-system {
+  color: #8ab4f8;
+}
+
+.log-hit {
+  background: #f0a020;
+  color: #16181d;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+@media (max-width: 720px) {
+  .log-view {
+    font-size: 11.5px;
+    line-height: 1.5;
+    padding: 10px;
+  }
+  .log-ts {
+    margin-right: 6px;
+  }
 }
 
 .log-line.fresh {

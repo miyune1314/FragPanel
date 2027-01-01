@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { nextTick, ref } from 'vue'
-import { NAlert, NButton, NInput, NSpace } from 'naive-ui'
+import { NAlert, NButton, NInput, NSpace, NSwitch, NText, useMessage } from 'naive-ui'
 import { api, type InstanceStatus } from '../api/client'
+import { copyToClipboard } from '../utils/clipboard'
+import { classifyLine, formatClock } from '../utils/console'
 
 const props = defineProps<{ instanceId: string; status: InstanceStatus }>()
 
@@ -9,6 +11,30 @@ interface Entry {
   command: string
   output: string
   error: boolean
+  ts: number
+}
+
+const message = useMessage()
+const autoScroll = ref(true)
+
+function outputLines(entry: Entry): string[] {
+  return entry.output ? entry.output.split('\n') : []
+}
+
+async function copyEntry(entry: Entry) {
+  const ok = await copyToClipboard(`> ${entry.command}\n${entry.output}`)
+  if (ok) message.success('已复制')
+  else message.error('复制失败，请手动选择')
+}
+
+async function copyAll() {
+  const text = entries.value
+    .map((e) => `[${formatClock(e.ts)}] > ${e.command}\n${e.output}`)
+    .join('\n\n')
+  if (!text) return
+  const ok = await copyToClipboard(text)
+  if (ok) message.success('已复制全部控制台输出')
+  else message.error('复制失败，请手动选择')
 }
 
 const entries = ref<Entry[]>([])
@@ -39,16 +65,20 @@ async function send(raw?: string) {
   command.value = ''
   try {
     const output = await api.rcon(props.instanceId, cmd)
-    entries.value.push({ command: cmd, output, error: false })
+    entries.value.push({ command: cmd, output, error: false, ts: Date.now() })
   } catch (err) {
     entries.value.push({
       command: cmd,
       output: err instanceof Error ? err.message : 'RCON 请求失败',
       error: true,
+      ts: Date.now(),
     })
   } finally {
     sending.value = false
-    void scrollToBottom()
+    if (entries.value.length > 200) {
+      entries.value.splice(0, entries.value.length - 200)
+    }
+    if (autoScroll.value) void scrollToBottom()
   }
 }
 
@@ -87,15 +117,38 @@ function onKeydown(event: KeyboardEvent) {
     >
       实例未在运行，RCON 控制台不可用。启动服务器后再发送命令。
     </n-alert>
+    <n-space align="center" :size="8" style="margin-bottom: 10px">
+      <n-space align="center" :size="6">
+        <n-switch v-model:value="autoScroll" size="small" />
+        <n-text depth="3" style="font-size: 13px">自动滚动</n-text>
+      </n-space>
+      <n-button size="small" quaternary :disabled="!entries.length" @click="copyAll">
+        复制全部
+      </n-button>
+      <n-button size="small" quaternary :disabled="!entries.length" @click="entries = []">
+        清空
+      </n-button>
+    </n-space>
     <div ref="container" class="rcon-view mono">
       <div v-if="entries.length === 0" class="rcon-empty">
         在下方输入 RCON 命令，例如 status。↑ / ↓ 可翻历史命令。
       </div>
       <div v-for="(entry, i) in entries" :key="i" class="rcon-entry">
-        <div class="rcon-command">&gt; {{ entry.command }}</div>
-        <div v-if="entry.output" :class="{ 'rcon-error': entry.error }">
-          {{ entry.output }}
+        <div class="rcon-command">
+          <span class="rcon-ts">{{ formatClock(entry.ts) }}</span>
+          &gt; {{ entry.command }}
+          <button class="rcon-copy" type="button" @click="copyEntry(entry)">复制</button>
         </div>
+        <template v-if="entry.output">
+          <div
+            v-for="(line, j) in outputLines(entry)"
+            :key="j"
+            class="rcon-line"
+            :class="entry.error ? 'lvl-error' : `lvl-${classifyLine(line)}`"
+          >
+            {{ line || ' ' }}
+          </div>
+        </template>
         <div v-else class="rcon-empty">（无输出）</div>
       </div>
     </div>
@@ -129,6 +182,8 @@ function onKeydown(event: KeyboardEvent) {
 <style scoped>
 .rcon-view {
   height: 420px;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   overflow-y: auto;
   padding: 12px 14px;
   border: 1px solid rgba(128, 128, 128, 0.25);
@@ -154,8 +209,49 @@ function onKeydown(event: KeyboardEvent) {
   color: #8ab4f8;
 }
 
-.rcon-error {
-  color: #e88080;
+.rcon-ts {
+  color: #7a828e;
+  margin-right: 8px;
+  user-select: none;
+}
+
+.rcon-copy {
+  margin-left: 10px;
+  padding: 0 6px;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  border-radius: 4px;
+  background: transparent;
+  color: #9aa3ae;
+  font-size: 11px;
+  line-height: 18px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.rcon-line {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 20px;
+}
+.rcon-line.lvl-error {
+  color: #ff9d9d;
+}
+.rcon-line.lvl-warn {
+  color: #ffd479;
+}
+.rcon-line.lvl-chat {
+  color: #9be7c4;
+}
+.rcon-line.lvl-system {
+  color: #8ab4f8;
+}
+
+@media (max-width: 720px) {
+  .rcon-view {
+    height: 55vh;
+    font-size: 11.5px;
+    line-height: 1.5;
+    padding: 10px;
+  }
 }
 
 .rcon-empty {
