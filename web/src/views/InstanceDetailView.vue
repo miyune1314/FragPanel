@@ -38,6 +38,11 @@ import WorkshopPanel from '../components/WorkshopPanel.vue'
 import MarketplacePanel from '../components/MarketplacePanel.vue'
 import SharePanel from '../components/SharePanel.vue'
 import CloneBackupPanel from '../components/CloneBackupPanel.vue'
+import PlayersTab from '../components/PlayersTab.vue'
+import PresetsTab from '../components/PresetsTab.vue'
+import DemosTab from '../components/DemosTab.vue'
+import MetricsTab from '../components/MetricsTab.vue'
+import AutoRestartSection from '../components/AutoRestartSection.vue'
 
 const props = defineProps<{ id: string }>()
 
@@ -250,12 +255,39 @@ onBeforeUnmount(() => window.clearInterval(timer))
               <n-text v-else depth="3">默认参数</n-text>
             </n-descriptions-item>
           </n-descriptions>
+          <template #footer>
+            <auto-restart-section :instance-id="instance.id" />
+          </template>
         </n-card>
 
         <n-card size="small" class="fp-enter" style="--fp-delay: 120ms">
           <n-tabs v-model:value="activeTab" type="line" animated>
             <n-tab-pane name="logs" tab="实时日志">
               <log-panel :instance-id="instance.id" />
+            </n-tab-pane>
+            <n-tab-pane name="players" tab="玩家">
+              <players-tab
+                :instance-id="instance.id"
+                :status="instance.status"
+              />
+            </n-tab-pane>
+            <n-tab-pane name="presets" tab="比赛模式">
+              <presets-tab
+                :instance-id="instance.id"
+                :status="instance.status"
+              />
+            </n-tab-pane>
+            <n-tab-pane name="demos" tab="Demo">
+              <demos-tab
+                :instance-id="instance.id"
+                :status="instance.status"
+              />
+            </n-tab-pane>
+            <n-tab-pane name="metrics" tab="监控">
+              <metrics-tab
+                :instance-id="instance.id"
+                :status="instance.status"
+              />
             </n-tab-pane>
             <n-tab-pane name="commands" tab="命令助手">
               <command-assistant

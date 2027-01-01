@@ -22,6 +22,8 @@ import {
   type SystemInfo,
 } from '../api/client'
 import SteamCmdCard from '../components/SteamCmdCard.vue'
+import NodesSection from '../components/NodesSection.vue'
+import WebhookSection from '../components/WebhookSection.vue'
 
 const message = useMessage()
 const isAdmin = computed(() => roleAtLeast('admin'))
@@ -239,6 +241,10 @@ onMounted(load)
             </n-button>
           </n-space>
         </n-card>
+
+        <nodes-section v-if="isAdmin" />
+
+        <webhook-section v-if="isAdmin" />
 
         <steam-cmd-card v-if="isAdmin" />
 

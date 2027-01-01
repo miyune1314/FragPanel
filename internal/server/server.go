@@ -194,6 +194,32 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/instances/{id}/backup", s.requireRole(store.RoleAdmin, s.getBackup))
 	api.HandleFunc("POST /api/instances/import-backup", s.requireRole(store.RoleAdmin, s.importBackup))
 	api.HandleFunc("POST /api/instances/{id}/restore", s.requireRole(store.RoleAdmin, s.restoreBackup))
+	api.HandleFunc("GET /api/instances/{id}/players", s.requireRole(store.RoleViewer, s.listPlayers))
+	api.HandleFunc("POST /api/instances/{id}/players/kick", s.requireRole(store.RoleOperator, s.kickPlayer))
+	api.HandleFunc("POST /api/instances/{id}/players/ban", s.requireRole(store.RoleOperator, s.banPlayer))
+	api.HandleFunc("GET /api/instances/{id}/bans", s.requireRole(store.RoleViewer, s.listBans))
+	api.HandleFunc("POST /api/instances/{id}/players/unban", s.requireRole(store.RoleOperator, s.unbanPlayer))
+	api.HandleFunc("GET /api/presets", s.requireRole(store.RoleViewer, s.listPresets))
+	api.HandleFunc("POST /api/instances/{id}/preset", s.requireRole(store.RoleOperator, s.applyPreset))
+	api.HandleFunc("GET /api/instances/{id}/demos", s.requireRole(store.RoleViewer, s.listDemos))
+	api.HandleFunc("POST /api/instances/{id}/demos/start", s.requireRole(store.RoleOperator, s.startDemo))
+	api.HandleFunc("POST /api/instances/{id}/demos/stop", s.requireRole(store.RoleOperator, s.stopDemo))
+	api.HandleFunc("POST /api/instances/{id}/demos/auto", s.requireRole(store.RoleOperator, s.setDemoAutoRecord))
+	api.HandleFunc("GET /api/instances/{id}/demos/{name}/download", s.requireRole(store.RoleViewer, s.downloadDemo))
+	api.HandleFunc("DELETE /api/instances/{id}/demos/{name}", s.requireRole(store.RoleOperator, s.deleteDemo))
+	api.HandleFunc("GET /api/instances/{id}/metrics", s.requireRole(store.RoleViewer, s.instanceMetrics))
+	api.HandleFunc("GET /api/system/metrics", s.requireRole(store.RoleViewer, s.systemMetrics))
+	api.HandleFunc("GET /api/settings/webhook", s.requireRole(store.RoleAdmin, s.getWebhookSettings))
+	api.HandleFunc("PUT /api/settings/webhook", s.requireRole(store.RoleAdmin, s.putWebhookSettings))
+	api.HandleFunc("POST /api/settings/webhook/test", s.requireRole(store.RoleAdmin, s.testWebhook))
+	api.HandleFunc("GET /api/instances/{id}/auto-restart", s.requireRole(store.RoleViewer, s.getAutoRestart))
+	api.HandleFunc("PUT /api/instances/{id}/auto-restart", s.requireRole(store.RoleOperator, s.putAutoRestart))
+	api.HandleFunc("GET /api/nodes", s.requireRole(store.RoleOperator, s.listNodes))
+	api.HandleFunc("POST /api/nodes", s.requireRole(store.RoleAdmin, s.createNode))
+	api.HandleFunc("PUT /api/nodes/{nodeId}", s.requireRole(store.RoleAdmin, s.updateNode))
+	api.HandleFunc("DELETE /api/nodes/{nodeId}", s.requireRole(store.RoleAdmin, s.deleteNode))
+	api.HandleFunc("GET /api/nodes/{nodeId}/health", s.requireRole(store.RoleOperator, s.nodeHealth))
+	api.HandleFunc("GET /api/nodes/{nodeId}/instances", s.requireRole(store.RoleOperator, s.nodeInstances))
 	api.HandleFunc("GET /api/users", s.requireRole(store.RoleAdmin, s.listUsers))
 	api.HandleFunc("POST /api/users", s.requireRole(store.RoleAdmin, s.createUser))
 	api.HandleFunc("PUT /api/users/{username}", s.requireRole(store.RoleAdmin, s.updateUser))
@@ -455,6 +481,8 @@ func (s *Server) updateInstance(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteInstance(w http.ResponseWriter, r *http.Request) {
+	s.markInstanceStopExpected(r.PathValue("id"))
+	s.stopCrashWatcher(r.PathValue("id"))
 	if err := s.manager.Delete(r.PathValue("id")); err != nil {
 		mapManagerError(w, err)
 		return
@@ -468,24 +496,31 @@ func (s *Server) startInstance(w http.ResponseWriter, r *http.Request) {
 		mapManagerError(w, err)
 		return
 	}
+	s.startCrashWatcher(item.ID)
+	s.notifyEvent("start", item.ID, "instance started")
 	writeJSON(w, http.StatusOK, item.Public())
 }
 
 func (s *Server) stopInstance(w http.ResponseWriter, r *http.Request) {
+	s.markInstanceStopExpected(r.PathValue("id"))
 	item, err := s.manager.Stop(r.PathValue("id"))
 	if err != nil {
 		mapManagerError(w, err)
 		return
 	}
+	s.notifyEvent("stop", item.ID, "instance stopped")
 	writeJSON(w, http.StatusOK, item.Public())
 }
 
 func (s *Server) restartInstance(w http.ResponseWriter, r *http.Request) {
+	s.markInstanceStopExpected(r.PathValue("id"))
 	item, err := s.manager.Restart(r.PathValue("id"))
 	if err != nil {
 		mapManagerError(w, err)
 		return
 	}
+	s.startCrashWatcher(item.ID)
+	s.notifyEvent("restart", item.ID, "instance restarted")
 	writeJSON(w, http.StatusOK, item.Public())
 }
 

@@ -193,7 +193,9 @@ If no initial password was configured, find the generated password in the startu
 - [真机部署检查清单](docs/real-device-checklist.md) — ordered checklist for
   a first real-server deployment
 - [实例扩展功能](docs/features.md) — clone, scheduled tasks, log search,
-  workshop maps, plugin marketplace, public status share, backup / restore
+  workshop maps, plugin marketplace, public status share, backup / restore,
+  player management, match presets, demo recording, performance metrics,
+  remote nodes, webhook notifications, crash auto-restart
 - [API contract](docs/api.md)
 
 ## Development

@@ -205,13 +205,26 @@ func (s *Server) deleteSchedule(w http.ResponseWriter, r *http.Request) {
 func (s *Server) executeSchedule(schedule store.Schedule) error {
 	switch schedule.Action {
 	case "restart":
+		s.markInstanceStopExpected(schedule.InstanceID)
 		_, err := s.manager.Restart(schedule.InstanceID)
+		if err == nil {
+			s.startCrashWatcher(schedule.InstanceID)
+			s.notifyEvent("restart", schedule.InstanceID, "instance restarted by schedule")
+		}
 		return err
 	case "start":
 		_, err := s.manager.Start(schedule.InstanceID)
+		if err == nil {
+			s.startCrashWatcher(schedule.InstanceID)
+			s.notifyEvent("start", schedule.InstanceID, "instance started by schedule")
+		}
 		return err
 	case "stop":
+		s.markInstanceStopExpected(schedule.InstanceID)
 		_, err := s.manager.Stop(schedule.InstanceID)
+		if err == nil {
+			s.notifyEvent("stop", schedule.InstanceID, "instance stopped by schedule")
+		}
 		return err
 	case "update":
 		_, err := s.manager.UpdateFiles(schedule.InstanceID)
