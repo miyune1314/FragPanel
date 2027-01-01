@@ -255,3 +255,16 @@ func TestUpdateFilesUnknownDiskSpaceDoesNotBlockFreshInstall(t *testing.T) {
 		waitForUpdateStopped(t, manager, item.ID)
 	}
 }
+
+func TestSteamCMDUpdateArgsOrder(t *testing.T) {
+	got := steamCMDUpdateArgs("/srv/cs2")
+	want := []string{"+force_install_dir", "/srv/cs2", "+login", "anonymous", "+app_update", "730", "validate", "+quit"}
+	if len(got) != len(want) {
+		t.Fatalf("steamCMDUpdateArgs = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("steamCMDUpdateArgs = %v, want %v", got, want)
+		}
+	}
+}

@@ -386,6 +386,14 @@ func (m *Manager) Restart(id string) (instance.Instance, error) {
 	return m.Start(id)
 }
 
+// steamCMDUpdateArgs builds the SteamCMD command line for installing or
+// updating CS2 (app 730) into dir. +force_install_dir must come before
+// +login: SteamCMD ignores an install directory set after login and would
+// install into its default library instead of the instance directory.
+func steamCMDUpdateArgs(dir string) []string {
+	return []string{"+force_install_dir", dir, "+login", "anonymous", "+app_update", "730", "validate", "+quit"}
+}
+
 func (m *Manager) UpdateFiles(id string) (instance.Instance, error) {
 	m.mu.Lock()
 	rt := m.items[id]
@@ -428,7 +436,7 @@ func (m *Manager) UpdateFiles(id string) (instance.Instance, error) {
 			steamcmd = m.managedSteamCMD
 		}
 	}
-	cmd := exec.Command(steamcmd, "+login", "anonymous", "+force_install_dir", i.Dir, "+app_update", "730", "validate", "+quit")
+	cmd := exec.Command(steamcmd, steamCMDUpdateArgs(i.Dir)...)
 	cmd.Dir = i.Dir
 	writer := &lineWriter{emit: func(line string) { m.append(id, line) }}
 	cmd.Stdout, cmd.Stderr = writer, writer
