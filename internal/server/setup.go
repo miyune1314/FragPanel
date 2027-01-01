@@ -69,7 +69,12 @@ func serverConfig(input setupInput, rconPassword string) string {
 	if input.ServerPassword != "" {
 		fmt.Fprintf(&b, "sv_password \"%s\"\n", cleanConfigValue(input.ServerPassword))
 	}
-	fmt.Fprintf(&b, "sv_maxplayers %d\n", input.MaxPlayers)
+	// CS2 has no sv_maxplayers cvar (unknown command on a real
+	// server); the cap is the -maxplayers_override launch arg in
+	// setupArgs. sv_logfile+log on record match events the panel
+	// parses for score/round/phase.
+	b.WriteString("sv_logfile 1\n")
+	b.WriteString("sv_logflush 1\n")
 	b.WriteString("sv_cheats 0\n")
 	b.WriteString("mp_autoteambalance 1\n")
 	b.WriteString("mp_limitteams 0\n")
@@ -80,7 +85,7 @@ func serverConfig(input setupInput, rconPassword string) string {
 }
 
 func setupArgs(item instance.Instance, input setupInput) []string {
-	args := []string{"-dedicated", "-port", fmt.Sprint(item.Port), "+game_type", fmt.Sprint(input.GameType), "+game_mode", fmt.Sprint(input.GameMode), "+map", input.Map}
+	args := []string{"-dedicated", "-port", fmt.Sprint(item.Port), "-maxplayers_override", fmt.Sprint(input.MaxPlayers), "+game_type", fmt.Sprint(input.GameType), "+game_mode", fmt.Sprint(input.GameMode), "+map", input.Map}
 	if item.GSLT != "" {
 		args = append(args, "+sv_setsteamaccount", cleanConfigValue(item.GSLT))
 	}

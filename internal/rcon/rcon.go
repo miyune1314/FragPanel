@@ -517,6 +517,9 @@ type Status struct {
 	// line's secure/insecure token) in the status output.
 	// Nil when the output carries no marker.
 	VACActive *bool
+	// Hibernating is true when the players line carries the
+	// "(hibernating)" marker (no humans connected, match paused).
+	Hibernating bool
 }
 
 // ParseStatus extracts the display fields from RCON "status" output.
@@ -603,6 +606,9 @@ func ParseStatus(output string) Status {
 					}
 				}
 				result.Players = &players
+				if strings.Contains(lowerValue, "hibernating") {
+					result.Hibernating = true
+				}
 				if strings.Contains(value, "(") && len(nums) >= 2 {
 					// CS2 reports "(0 max)" while hibernating or
 					// unreserved; that is "unknown", not a real cap,
@@ -635,4 +641,52 @@ func extractInts(s string) []int {
 		i = j
 	}
 	return values
+}
+
+// ParseStatsFPS extracts the FPS column from RCON "stats" output:
+//
+//	CPU   In    Out   Uptime  Users   FPS    Players
+//	 7.32  0.00  0.00       0     0   63.98       2
+func ParseStatsFPS(output string) *float64 {
+	lines := strings.Split(output, "\n")
+	for i, line := range lines {
+		if !strings.Contains(line, "FPS") || i+1 >= len(lines) {
+			continue
+		}
+		fields := strings.Fields(lines[i+1])
+		if len(fields) < 6 {
+			return nil
+		}
+		fps, err := strconv.ParseFloat(fields[5], 64)
+		if err != nil {
+			return nil
+		}
+		return &fps
+	}
+	return nil
+}
+
+// ParseCvarInt extracts an integer cvar value from a query response.
+// CS2 answers unquoted: `game_type = 0`; classic Source quoted:
+// `"mp_maxrounds" = "24" ( def. "30" )`.
+func ParseCvarInt(output, name string) *int {
+	for _, line := range strings.Split(output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		trimmed = strings.TrimPrefix(trimmed, "\"")
+		if !strings.HasPrefix(trimmed, name) {
+			continue
+		}
+		rest := strings.TrimSpace(strings.TrimPrefix(trimmed[len(name):], "\""))
+		if !strings.HasPrefix(rest, "=") {
+			continue
+		}
+		fields := strings.Fields(strings.Trim(strings.TrimSpace(rest[1:]), "\""))
+		if len(fields) == 0 {
+			continue
+		}
+		if v, err := strconv.Atoi(strings.Trim(fields[0], "\"(),;")); err == nil {
+			return &v
+		}
+	}
+	return nil
 }

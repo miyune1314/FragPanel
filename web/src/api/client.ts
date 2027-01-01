@@ -46,6 +46,18 @@ export interface Instance {
    * means players/map are last-known (stale) values.
    */
   rconOk: boolean
+  /** Live game_type/game_mode cvars; null = unknown. */
+  gameType: number | null
+  gameMode: number | null
+  /** warmup | live | halftime | ended | hibernating | '' unknown. */
+  matchPhase: string
+  scoreCt: number | null
+  scoreT: number | null
+  round: number | null
+  maxRounds: number | null
+  /** Server FPS from RCON stats (~tick rate); null = unknown. */
+  serverFps: number | null
+  hibernating: boolean
 }
 
 export interface InstanceInput {
