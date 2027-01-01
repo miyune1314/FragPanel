@@ -242,6 +242,9 @@ function onKeydown(event: KeyboardEvent) {
   color: #9aa3ae;
   font-size: 11px;
   line-height: 18px;
+  min-height: 28px;
+  padding-top: 2px;
+  padding-bottom: 2px;
   cursor: pointer;
   touch-action: manipulation;
 }
@@ -273,7 +276,8 @@ function onKeydown(event: KeyboardEvent) {
 
 @media (max-width: 720px) {
   .rcon-view {
-    height: 55vh;
+    height: 52vh;
+    height: 52dvh;
     font-size: 11.5px;
     line-height: 1.5;
     padding: 10px;
@@ -282,5 +286,11 @@ function onKeydown(event: KeyboardEvent) {
 
 .rcon-empty {
   color: #7a828e;
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .rcon-view {
+    height: 58vh;
+    height: 58dvh;
+  }
 }
 </style>

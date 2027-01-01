@@ -509,7 +509,12 @@ onBeforeUnmount(() => {
     gap: 8px;
   }
   .log-view {
-    height: 60vh;
+    height: 58vh;
+    height: 58dvh;
+  }
+  .log-toolbar .n-input {
+    width: 100% !important;
+    max-width: 100% !important;
   }
 }
 
@@ -663,6 +668,9 @@ onBeforeUnmount(() => {
   color: #9aa3ae;
   font-size: 11px;
   line-height: 18px;
+  min-height: 28px;
+  padding-top: 2px;
+  padding-bottom: 2px;
   cursor: pointer;
   touch-action: manipulation;
   vertical-align: baseline;
@@ -678,5 +686,11 @@ onBeforeUnmount(() => {
   max-height: 240px;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .log-view {
+    height: 62vh;
+    height: 62dvh;
+  }
 }
 </style>
