@@ -18,6 +18,7 @@ import {
   type CommandParams,
   type InstanceStatus,
 } from '../api/client'
+import { stripAnsi } from '../utils/console'
 
 const props = defineProps<{ instanceId: string; status: InstanceStatus }>()
 
@@ -406,7 +407,7 @@ const quickActions: { action: CommandAction; label: string }[] = [
             &gt; {{ entry.command || entry.label }}
           </div>
           <div v-if="entry.output" :class="{ 'cmd-error': entry.error }">
-            {{ entry.output }}
+            {{ stripAnsi(entry.output) }}
           </div>
           <div v-else class="cmd-empty">（无输出）</div>
         </div>

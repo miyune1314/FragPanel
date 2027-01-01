@@ -3,7 +3,13 @@ import { nextTick, ref } from 'vue'
 import { NAlert, NButton, NInput, NSpace, NSwitch, NText, useMessage } from 'naive-ui'
 import { api, type InstanceStatus } from '../api/client'
 import { copyToClipboard } from '../utils/clipboard'
-import { classifyLine, formatClock } from '../utils/console'
+import {
+  classifyLine,
+  downloadTextFile,
+  exportFilename,
+  formatClock,
+  stripAnsi,
+} from '../utils/console'
 
 const props = defineProps<{ instanceId: string; status: InstanceStatus }>()
 
@@ -18,23 +24,32 @@ const message = useMessage()
 const autoScroll = ref(true)
 
 function outputLines(entry: Entry): string[] {
-  return entry.output ? entry.output.split('\n') : []
+  return entry.output ? entry.output.split('\n').map(stripAnsi) : []
 }
 
 async function copyEntry(entry: Entry) {
-  const ok = await copyToClipboard(`> ${entry.command}\n${entry.output}`)
+  const ok = await copyToClipboard(`> ${entry.command}\n${stripAnsi(entry.output)}`)
   if (ok) message.success('已复制')
   else message.error('复制失败，请手动选择')
 }
 
 async function copyAll() {
   const text = entries.value
-    .map((e) => `[${formatClock(e.ts)}] > ${e.command}\n${e.output}`)
+    .map((e) => `[${formatClock(e.ts)}] > ${e.command}\n${stripAnsi(e.output)}`)
     .join('\n\n')
   if (!text) return
   const ok = await copyToClipboard(text)
   if (ok) message.success('已复制全部控制台输出')
   else message.error('复制失败，请手动选择')
+}
+
+function exportAll() {
+  if (!entries.value.length) return
+  const text = entries.value
+    .map((e) => `[${formatClock(e.ts)}] > ${e.command}\n${stripAnsi(e.output)}`)
+    .join('\n\n')
+  downloadTextFile(exportFilename(`fragpanel-${props.instanceId}-rcon`), text + '\n')
+  message.success('已导出控制台输出')
 }
 
 const entries = ref<Entry[]>([])
@@ -124,6 +139,9 @@ function onKeydown(event: KeyboardEvent) {
       </n-space>
       <n-button size="small" quaternary :disabled="!entries.length" @click="copyAll">
         复制全部
+      </n-button>
+      <n-button size="small" quaternary :disabled="!entries.length" @click="exportAll">
+        导出
       </n-button>
       <n-button size="small" quaternary :disabled="!entries.length" @click="entries = []">
         清空
@@ -237,6 +255,10 @@ function onKeydown(event: KeyboardEvent) {
 }
 .rcon-line.lvl-warn {
   color: #ffd479;
+}
+.rcon-line.lvl-success {
+  color: #7ee2a8;
+  font-weight: 600;
 }
 .rcon-line.lvl-chat {
   color: #9be7c4;

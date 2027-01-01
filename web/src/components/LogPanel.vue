@@ -1,10 +1,31 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { NButton, NIcon, NInput, NSpace, NSwitch, NText, useMessage } from 'naive-ui'
+import {
+  NButton,
+  NIcon,
+  NInput,
+  NProgress,
+  NSpace,
+  NSwitch,
+  NText,
+  useMessage,
+} from 'naive-ui'
 import { SearchOutline } from '@vicons/ionicons5'
 import { featuresApi } from '../api/features'
 import { copyToClipboard } from '../utils/clipboard'
-import { classifyLine, formatClock, highlightSegments } from '../utils/console'
+import {
+  classifyLine,
+  downloadTextFile,
+  exportFilename,
+  foldLines,
+  formatBytes,
+  formatClock,
+  formatEta,
+  highlightSegments,
+  linesToText,
+  stripAnsi,
+  type ConsoleRow,
+} from '../utils/console'
 
 const props = defineProps<{ instanceId: string }>()
 
@@ -33,6 +54,17 @@ const searching = ref(false)
 const searchResults = ref<LogLine[] | null>(null)
 const atBottom = ref(true)
 const paused = ref(false)
+// Merge SteamCMD progress spam into one progress-bar row and fold
+// consecutive duplicate lines. Search results are always shown raw.
+const fold = ref(true)
+const expandedKeys = ref<Set<string>>(new Set())
+
+function toggleExpanded(key: string) {
+  const next = new Set(expandedKeys.value)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  expandedKeys.value = next
+}
 let pendingLines: LogLine[] = []
 let flushQueued = false
 
@@ -66,13 +98,21 @@ function onScroll() {
 }
 
 async function copyVisible() {
-  const text = visibleLines.value
-    .map((entry) => `[${formatClock(entry.ts)}] ${entry.line}`)
-    .join('\n')
+  const text = linesToText(visibleLines.value)
   if (!text) return
   const ok = await copyToClipboard(text)
   if (ok) message.success('已复制可见日志')
   else message.error('复制失败，请手动选择')
+}
+
+function exportLogs() {
+  const source = searchResults.value ?? lines.value
+  if (!source.length) return
+  downloadTextFile(
+    exportFilename(`fragpanel-${props.instanceId}`),
+    linesToText(source) + '\n',
+  )
+  message.success(`已导出 ${source.length} 行日志`)
 }
 
 const visibleLines = computed<LogLine[]>(() => {
@@ -80,9 +120,37 @@ const visibleLines = computed<LogLine[]>(() => {
   const needle = query.value.trim().toLowerCase()
   if (!needle) return lines.value
   return lines.value.filter((entry) =>
-    entry.line.toLowerCase().includes(needle),
+    stripAnsi(entry.line).toLowerCase().includes(needle),
   )
 })
+
+const rows = computed<ConsoleRow[]>(() =>
+  foldLines(
+    visibleLines.value,
+    fold.value && !query.value.trim() && !searchResults.value,
+  ),
+)
+
+// The in-flight progress run, pinned above the log so it stays visible
+// even when the user has scrolled up to read history.
+const activeProgress = computed(() => {
+  const last = rows.value[rows.value.length - 1]
+  return last?.kind === 'progress' && last.latest.percent < 100 ? last : null
+})
+
+function progressDetail(row: Extract<ConsoleRow, { kind: 'progress' }>): string {
+  const parts: string[] = []
+  if (row.latest.doneBytes !== undefined && row.latest.totalBytes !== undefined) {
+    parts.push(
+      `${formatBytes(row.latest.doneBytes)} / ${formatBytes(row.latest.totalBytes)}`,
+    )
+  }
+  if (row.speed) parts.push(`${formatBytes(row.speed)}/s`)
+  const eta = formatEta(row.etaSeconds)
+  if (eta) parts.push(`剩余${eta}`)
+  if (row.entries.length > 1) parts.push(`已合并 ${row.entries.length} 行`)
+  return parts.join(' · ')
+}
 
 const matchText = computed(() => {
   if (searchResults.value) {
@@ -203,6 +271,7 @@ function disconnect() {
 
 function clear() {
   lines.value = []
+  expandedKeys.value = new Set()
   clearSearch()
 }
 
@@ -262,6 +331,10 @@ onBeforeUnmount(() => {
           <n-switch v-model:value="autoScroll" size="small" />
           <n-text depth="3" style="font-size: 13px">自动滚动</n-text>
         </n-space>
+        <n-space align="center" :size="6">
+          <n-switch v-model:value="fold" size="small" />
+          <n-text depth="3" style="font-size: 13px">合并进度</n-text>
+        </n-space>
       </n-space>
       <n-space align="center" :size="8">
         <n-input
@@ -292,8 +365,34 @@ onBeforeUnmount(() => {
         <n-button size="small" quaternary :disabled="!visibleLines.length" @click="copyVisible">
           复制
         </n-button>
+        <n-button
+          size="small"
+          quaternary
+          :disabled="!(searchResults ?? lines).length"
+          @click="exportLogs"
+        >
+          导出日志
+        </n-button>
         <n-button size="small" quaternary @click="clear">清空显示</n-button>
       </n-space>
+    </div>
+    <div v-if="activeProgress" class="log-progress-pin">
+      <div class="log-progress-head">
+        <span>{{ activeProgress.latest.label }}</span>
+        <span class="log-progress-pct">
+          {{ activeProgress.latest.percent.toFixed(1) }}%
+        </span>
+        <span v-if="progressDetail(activeProgress)" class="log-progress-detail">
+          {{ progressDetail(activeProgress) }}
+        </span>
+      </div>
+      <n-progress
+        type="line"
+        :percentage="activeProgress.latest.percent"
+        :show-indicator="false"
+        :height="6"
+        processing
+      />
     </div>
     <div class="log-wrap">
     <div ref="container" class="log-view mono" @scroll.passive="onScroll">
@@ -304,15 +403,64 @@ onBeforeUnmount(() => {
             : '暂无日志。启动或更新实例后，输出会实时显示在这里。'
         }}
       </div>
-      <div
-        v-for="(entry, i) in visibleLines"
-        :key="i"
-        class="log-line"
-        :class="[`lvl-${classifyLine(entry.line)}`, { fresh: entry.fresh }]"
-      >
-        <span class="log-ts">{{ formatTime(entry.ts) }}</span>
-        <span><template v-for="(seg, j) in highlightSegments(entry.line, query)" :key="j"><mark v-if="seg.hit" class="log-hit">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template></span>
-      </div>
+      <template v-for="row in rows" :key="row.key">
+        <div
+          v-if="row.kind === 'line'"
+          class="log-line"
+          :class="[`lvl-${classifyLine(row.text)}`, { fresh: row.entry.fresh }]"
+        >
+          <span class="log-ts">{{ formatTime(row.entry.ts) }}</span>
+          <span><template v-for="(seg, j) in highlightSegments(row.text, query)" :key="j"><mark v-if="seg.hit" class="log-hit">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template></span>
+        </div>
+        <div v-else-if="row.kind === 'dup'" class="log-line log-folded" :class="`lvl-${classifyLine(row.text)}`">
+          <span class="log-ts">{{ formatTime(row.entries[0].ts) }}</span>
+          <span>{{ row.text }}</span>
+          <button
+            class="log-fold-badge"
+            type="button"
+            :title="expandedKeys.has(row.key) ? '收起' : '展开重复行'"
+            @click="toggleExpanded(row.key)"
+          >
+            ×{{ row.entries.length }}
+          </button>
+          <div v-if="expandedKeys.has(row.key)" class="log-expanded">
+            <div v-for="(entry, i) in row.entries" :key="i">
+              <span class="log-ts">{{ formatTime(entry.ts) }}</span>{{ stripAnsi(entry.line) }}
+            </div>
+          </div>
+        </div>
+        <div v-else class="log-line log-progress-row">
+          <span class="log-ts">{{ formatTime(row.lastTs) }}</span>
+          <span class="log-progress-label">{{ row.latest.label }}</span>
+          <span class="log-progress-bar">
+            <n-progress
+              type="line"
+              :percentage="row.latest.percent"
+              :show-indicator="false"
+              :height="6"
+              :processing="row.latest.percent < 100"
+            />
+          </span>
+          <span class="log-progress-pct">{{ row.latest.percent.toFixed(1) }}%</span>
+          <span v-if="progressDetail(row)" class="log-progress-detail">
+            {{ progressDetail(row) }}
+          </span>
+          <button
+            v-if="row.entries.length > 1"
+            class="log-fold-badge"
+            type="button"
+            :title="expandedKeys.has(row.key) ? '收起' : '展开原始进度行'"
+            @click="toggleExpanded(row.key)"
+          >
+            {{ expandedKeys.has(row.key) ? '收起' : '原始行' }}
+          </button>
+          <div v-if="expandedKeys.has(row.key)" class="log-expanded">
+            <div v-for="(entry, i) in row.entries" :key="i">
+              <span class="log-ts">{{ formatTime(entry.ts) }}</span>{{ stripAnsi(entry.line) }}
+            </div>
+          </div>
+        </div>
+      </template>
     </div>
     <n-button
       v-if="!atBottom"
@@ -408,6 +556,11 @@ onBeforeUnmount(() => {
 .log-line.lvl-warn {
   color: #ffd479;
 }
+.log-line.lvl-success {
+  color: #7ee2a8;
+  background: rgba(24, 160, 88, 0.14);
+  font-weight: 600;
+}
 .log-line.lvl-chat {
   color: #9be7c4;
 }
@@ -446,5 +599,80 @@ onBeforeUnmount(() => {
 .log-empty {
   color: #7a828e;
   font-family: inherit;
+}
+
+.log-progress-pin {
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  border: 1px solid rgba(128, 128, 128, 0.25);
+  border-radius: 6px;
+  background: #16181d;
+  color: #d6dae0;
+  font-size: 12.5px;
+}
+
+.log-progress-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.log-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  content-visibility: visible;
+}
+
+.log-progress-label {
+  color: #8ab4f8;
+  white-space: nowrap;
+}
+
+.log-progress-bar {
+  flex: 1 1 140px;
+  min-width: 100px;
+  max-width: 360px;
+}
+
+.log-progress-pct {
+  color: #7ee2a8;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.log-progress-detail {
+  color: #9aa3ae;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.log-fold-badge {
+  margin-left: 8px;
+  padding: 0 6px;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  border-radius: 4px;
+  background: transparent;
+  color: #9aa3ae;
+  font-size: 11px;
+  line-height: 18px;
+  cursor: pointer;
+  touch-action: manipulation;
+  vertical-align: baseline;
+}
+
+.log-expanded {
+  flex-basis: 100%;
+  margin: 4px 0 4px 18px;
+  padding-left: 10px;
+  border-left: 2px solid rgba(128, 128, 128, 0.3);
+  color: #9aa3ae;
+  font-size: 11.5px;
+  max-height: 240px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 </style>

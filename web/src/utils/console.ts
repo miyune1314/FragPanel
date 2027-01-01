@@ -1,11 +1,33 @@
-// Shared helpers for the log / RCON consoles: line classification for
-// colour coding and search-term highlighting.
+// Shared helpers for the log / RCON consoles: ANSI stripping, line
+// classification for colour coding, SteamCMD progress parsing, folding of
+// progress/duplicate runs, search-term highlighting and log export.
 
-export type ConsoleLevel = 'error' | 'warn' | 'chat' | 'system' | 'plain'
+export type ConsoleLevel =
+  | 'error'
+  | 'warn'
+  | 'success'
+  | 'chat'
+  | 'system'
+  | 'plain'
+
+// CSI sequences, OSC sequences (BEL- or ST-terminated), two-byte escapes
+// and stray control characters. The backend strips these at the source,
+// but replayed buffers from older versions and RCON output can still
+// carry them, and a literal "[0m" in the console helps nobody.
+// eslint-disable-next-line no-control-regex
+const ANSI_RE =
+  /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[@-Z\\-_]|[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g
+
+export function stripAnsi(line: string): string {
+  return line.replace(ANSI_RE, '').replace(/\s+$/, '')
+}
 
 const ERROR_RE =
   /\b(error|fatal|failed|failure|exception|crash(?:ed)?|segfault|panic|denied|refused|timeout|timed out|unable to|cannot|not found|no such file)\b|错误|失败|崩溃|拒绝|超时/i
 const WARN_RE = /\b(warn(?:ing)?|deprecated|retry(?:ing)?|slow|lag|spike)\b|警告|重试/i
+// Key events worth spotting while scrolling: install finished, server up.
+const SUCCESS_RE =
+  /\bsuccess(?:!|fully)?\b|fully installed|已完成|安装完成|启动成功|更新完成/i
 // CS2 server log chat lines look like: "Name<12><STEAM_1:0:123><CT>" say "hi"
 // or: [ALL] Name: hi / (Counter-Terrorist) Name: hi
 const CHAT_RE =
@@ -15,11 +37,193 @@ const SYSTEM_RE =
 
 export function classifyLine(line: string): ConsoleLevel {
   if (CHAT_RE.test(line)) return 'chat'
+  // "WARNING: setlocale(...) failed" is a warning, not an error.
+  if (/^\s*warn(?:ing)?\b/i.test(line)) return 'warn'
   if (ERROR_RE.test(line)) return 'error'
+  if (SUCCESS_RE.test(line)) return 'success'
   if (WARN_RE.test(line)) return 'warn'
   if (SYSTEM_RE.test(line)) return 'system'
   return 'plain'
 }
+
+// --- SteamCMD / download progress -------------------------------------------
+
+export interface ProgressInfo {
+  /** 0-100 */
+  percent: number
+  /** Human label, e.g. 校验文件 / 下载中 */
+  label: string
+  doneBytes?: number
+  totalBytes?: number
+}
+
+// Update state (0x5) verifying install, progress: 7.19 (5116040322 / 71146539492)
+// Update state (0x61) downloading, progress: 42.00 (123 / 456)
+const STEAM_PROGRESS_RE =
+  /Update state \(0x[0-9a-f]+\)\s+([^,]+),\s*progress:\s*([\d.]+)(?:\s*\((\d+)\s*\/\s*(\d+)\))?/i
+// [  0%] Checking for available updates... / [----] Verifying installation...
+const BRACKET_PROGRESS_RE = /^\[\s*(\d+(?:\.\d+)?)%\]\s*(.*)$/
+
+const STEAM_LABELS: Record<string, string> = {
+  'verifying install': '校验文件',
+  downloading: '下载中',
+  'preallocating': '预分配空间',
+  'committing': '写入文件',
+  'reconfiguring': '重新配置',
+  'validating': '校验文件',
+}
+
+export function parseProgress(rawLine: string): ProgressInfo | null {
+  const line = stripAnsi(rawLine).trim()
+  const steam = STEAM_PROGRESS_RE.exec(line)
+  if (steam) {
+    const state = steam[1].trim().toLowerCase()
+    return {
+      percent: clampPercent(parseFloat(steam[2])),
+      label: STEAM_LABELS[state] ?? steam[1].trim(),
+      doneBytes: steam[3] ? Number(steam[3]) : undefined,
+      totalBytes: steam[4] ? Number(steam[4]) : undefined,
+    }
+  }
+  const bracket = BRACKET_PROGRESS_RE.exec(line)
+  if (bracket) {
+    return {
+      percent: clampPercent(parseFloat(bracket[1])),
+      label: bracket[2].trim() || '处理中',
+    }
+  }
+  return null
+}
+
+function clampPercent(value: number): number {
+  if (!Number.isFinite(value)) return 0
+  return Math.min(100, Math.max(0, value))
+}
+
+export function formatBytes(bytes?: number): string {
+  if (bytes === undefined || !Number.isFinite(bytes)) return ''
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let value = bytes
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit++
+  }
+  return `${value >= 100 ? value.toFixed(0) : value.toFixed(1)} ${units[unit]}`
+}
+
+// --- Folding progress / duplicate runs --------------------------------------
+
+export interface TimedLine {
+  ts: number
+  line: string
+  fresh?: boolean
+}
+
+export type ConsoleRow =
+  | { kind: 'line'; key: string; entry: TimedLine; text: string }
+  | {
+      kind: 'progress'
+      key: string
+      entries: TimedLine[]
+      latest: ProgressInfo
+      firstTs: number
+      lastTs: number
+      /** bytes/sec across the run, when byte counts are available */
+      speed?: number
+      /** seconds remaining at the current speed */
+      etaSeconds?: number
+    }
+  | { kind: 'dup'; key: string; entries: TimedLine[]; text: string }
+
+// Collapse a raw line list for display: consecutive progress lines become
+// one progress row (updated in place as new samples arrive), consecutive
+// identical lines become one row with a repeat count. Key events
+// (success/error) are never folded into a duplicate run. When `fold` is
+// false every line is its own row (still ANSI-stripped).
+export function foldLines(entries: TimedLine[], fold = true): ConsoleRow[] {
+  const rows: ConsoleRow[] = []
+  let i = 0
+  while (i < entries.length) {
+    const entry = entries[i]
+    const text = stripAnsi(entry.line)
+    const progress = fold ? parseProgress(text) : null
+    if (progress) {
+      const run: TimedLine[] = [entry]
+      let latest = progress
+      let j = i + 1
+      while (j < entries.length) {
+        const next = parseProgress(entries[j].line)
+        if (!next) break
+        run.push(entries[j])
+        latest = next
+        j++
+      }
+      rows.push(progressRow(run, latest))
+      i = j
+      continue
+    }
+    if (fold && classifyLine(text) !== 'success' && classifyLine(text) !== 'error') {
+      let j = i + 1
+      while (j < entries.length && stripAnsi(entries[j].line) === text) j++
+      if (j - i > 1) {
+        rows.push({
+          kind: 'dup',
+          key: `dup-${entry.ts}-${i}`,
+          entries: entries.slice(i, j),
+          text,
+        })
+        i = j
+        continue
+      }
+    }
+    rows.push({ kind: 'line', key: `line-${entry.ts}-${i}`, entry, text })
+    i++
+  }
+  return rows
+}
+
+function progressRow(
+  run: TimedLine[],
+  latest: ProgressInfo,
+): Extract<ConsoleRow, { kind: 'progress' }> {
+  const first = parseProgress(run[0].line)
+  const firstTs = run[0].ts
+  const lastTs = run[run.length - 1].ts
+  let speed: number | undefined
+  let etaSeconds: number | undefined
+  if (
+    first?.doneBytes !== undefined &&
+    latest.doneBytes !== undefined &&
+    latest.totalBytes !== undefined &&
+    lastTs > firstTs &&
+    latest.doneBytes > first.doneBytes
+  ) {
+    speed = ((latest.doneBytes - first.doneBytes) / (lastTs - firstTs)) * 1000
+    if (speed > 0 && latest.doneBytes < latest.totalBytes) {
+      etaSeconds = (latest.totalBytes - latest.doneBytes) / speed
+    }
+  }
+  return {
+    kind: 'progress',
+    key: `progress-${firstTs}`,
+    entries: run,
+    latest,
+    firstTs,
+    lastTs,
+    speed,
+    etaSeconds,
+  }
+}
+
+export function formatEta(seconds?: number): string {
+  if (seconds === undefined || !Number.isFinite(seconds)) return ''
+  if (seconds < 60) return `约 ${Math.ceil(seconds)} 秒`
+  if (seconds < 3600) return `约 ${Math.ceil(seconds / 60)} 分钟`
+  return `约 ${(seconds / 3600).toFixed(1)} 小时`
+}
+
+// --- Search highlighting / export -------------------------------------------
 
 export interface Segment {
   text: string
@@ -49,4 +253,31 @@ export function formatClock(ts: number): string {
   const d = new Date(ts)
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+}
+
+// Plain-text rendering for copy/export: timestamps kept, ANSI stripped,
+// progress runs kept verbatim (an exported log should show what happened).
+export function linesToText(entries: TimedLine[]): string {
+  return entries
+    .map((entry) => `[${formatClock(entry.ts)}] ${stripAnsi(entry.line)}`)
+    .join('\n')
+}
+
+export function downloadTextFile(filename: string, text: string): void {
+  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+export function exportFilename(prefix: string): string {
+  const d = new Date()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
+  return `${prefix}-${stamp}.log`
 }
