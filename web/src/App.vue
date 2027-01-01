@@ -440,13 +440,13 @@ async function onLogout() {
     padding: 4px max(8px, env(safe-area-inset-right, 0px))
       calc(4px + env(safe-area-inset-bottom, 0px))
       max(8px, env(safe-area-inset-left, 0px));
-    background: rgba(255, 255, 255, 0.92);
+    background: #ffffff;
     border-top: 1px solid rgba(128, 128, 128, 0.22);
     backdrop-filter: saturate(1.4) blur(12px);
     -webkit-backdrop-filter: saturate(1.4) blur(12px);
   }
   .bottom-nav.dark {
-    background: rgba(24, 24, 28, 0.92);
+    background: #18181c;
   }
   .bottom-nav-item {
     flex: 1 1 0;
