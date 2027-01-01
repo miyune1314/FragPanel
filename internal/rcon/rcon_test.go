@@ -149,3 +149,19 @@ func TestCommandLengthGuard(t *testing.T) {
 		t.Fatalf("Execute error = %v, want ErrCommandTooLong", err)
 	}
 }
+
+func TestParseStatsFPSAndCvarInt(t *testing.T) {
+	fps := ParseStatsFPS("CPU   In    Out   Uptime  Users   FPS    Players\n 7.32  0.00  0.00       0     0   63.98       2\n")
+	if fps == nil || *fps != 63.98 {
+		t.Fatalf("fps = %v, want 63.98", fps)
+	}
+	if got := ParseCvarInt("game_type = 0\n", "game_type"); got == nil || *got != 0 {
+		t.Fatalf("game_type = %v, want 0", got)
+	}
+	if got := ParseCvarInt("\"mp_maxrounds\" = \"24\" ( def. \"30\" )\n", "mp_maxrounds"); got == nil || *got != 24 {
+		t.Fatalf("mp_maxrounds = %v, want 24", got)
+	}
+	if got := ParseCvarInt("Unknown command 'x'!\n", "x"); got != nil {
+		t.Fatalf("unknown cvar = %v, want nil", got)
+	}
+}

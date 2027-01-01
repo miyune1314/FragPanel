@@ -34,6 +34,16 @@
 `PUT /api/instances/{id}/plugins/{name}/update-source` 给自装插件登记
 GitHub 仓库和当前版本后，市场里也会出现它的更新提醒。
 
+## 实例状态卡片
+
+实例列表一张卡片看全：模式（竞技/休闲/死斗等）、比赛状态（热身/进行中/
+半场/结束/休眠）、地图、玩家 x/y、比分、回合、运行时长、Tick 和 VAC；
+详情页顶部状态栏显示同样信息。模式与 Tick 来自 RCON `game_type`/`game_mode`
+与 `stats`，比分/回合/阶段解析服务器日志文件（面板自动开启 `sv_logfile` +
+`log on`）的比赛事件。CS2 无 `sv_maxplayers`，人数上限用启动参数
+`-maxplayers_override`（快速创建/自动配置自动写入）；status 里的
+`(0 max)` 表示未知，不再显示成 `2/0`。
+
 ## 公开状态分享
 
 「分享与备份」页签生成分享链接后，任何人打开链接都能看到服务器名称、状态、

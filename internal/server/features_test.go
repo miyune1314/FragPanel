@@ -119,7 +119,7 @@ func TestQuickCreateWritesSafeServerConfig(t *testing.T) {
 	content := string(serverCfg)
 	for _, expected := range []string{
 		`hostname "Arena NorthInjected"`, `rcon_password "rconsecretnext"`, `sv_password "playsafe"`,
-		"sv_maxplayers 10", "sv_cheats 0", "mp_autoteambalance 1", "mp_limitteams 0", "bot_quota 0", "log on", "sv_lan 0",
+		"sv_logfile 1", "sv_logflush 1", "sv_cheats 0", "mp_autoteambalance 1", "mp_limitteams 0", "bot_quota 0", "log on", "sv_lan 0",
 	} {
 		if !strings.Contains(content, expected) {
 			t.Errorf("server.cfg missing %q: %s", expected, content)
