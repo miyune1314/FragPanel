@@ -361,3 +361,54 @@ func TestPartialPacketTimeoutReconnects(t *testing.T) {
 		t.Fatalf("server saw %d connections, want 2 (reconnect)", got)
 	}
 }
+
+// TestCS2PaddedEndMarker: real CS2 pads the marker payload with extra
+// zero bytes; it must still end the response and never leak into output.
+func TestCS2PaddedEndMarker(t *testing.T) {
+	addr, errs := scriptedServer(t, func(cmd, sentinel Packet) []Packet {
+		return []Packet{
+			{ID: sentinel.ID, Type: 0, Payload: "fragpanel-verify-ok\n"},
+			{ID: sentinel.ID, Type: 0, Payload: "\x00\x01\x00\x00"},
+		}
+	})
+	client, err := Dial(addr, "secret", 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	output, err := client.Execute("echo fragpanel-verify-ok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output != "fragpanel-verify-ok\n" {
+		t.Fatalf("output = %q, want clean echo output", output)
+	}
+	_ = client.Close()
+	if err := <-errs; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestParseStatusRealCS2 uses a status capture from a real CS2 server:
+// no "map :" line (map only in the spawngroup line), 0 humans/2 bots.
+func TestParseStatusRealCS2(t *testing.T) {
+	output := "hostname : Counter-Strike 2\n" +
+		"version  : 1.42.0.2/14202 10955 secure  public\n" +
+		"players  : 0 humans, 2 bots (0 max) (hibernating) (unreserved)\n" +
+		"---------spawngroups----\n" +
+		"loaded spawngroup(  1)  : SV:  [1: de_dust2 | main lump | mapload]\n" +
+		"loaded spawngroup(  2)  : SV:  [2: maps/prefabs/de_dust2/de_dust2_skybox | main lump | mapload | point_prefab]\n"
+	got := ParseStatus(output)
+	if got.Map == nil || *got.Map != "de_dust2" {
+		t.Fatalf("map = %v, want de_dust2", got.Map)
+	}
+	if got.Hostname == nil || *got.Hostname != "Counter-Strike 2" {
+		t.Fatalf("hostname = %v", got.Hostname)
+	}
+	if got.Players == nil || *got.Players != 2 || got.Humans == nil || *got.Humans != 0 || got.Bots == nil || *got.Bots != 2 {
+		t.Fatalf("players/humans/bots = %v/%v/%v", got.Players, got.Humans, got.Bots)
+	}
+	if got.VACActive == nil || !*got.VACActive {
+		t.Fatalf("vacActive = %v, want true", got.VACActive)
+	}
+}

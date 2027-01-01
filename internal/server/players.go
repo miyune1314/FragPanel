@@ -56,9 +56,11 @@ var (
 	// #  2 "Player Name" STEAM_1:0:12345678 05:23 42 0 active 786432 1.2.3.4:27005
 	// #  3 "BOT Bob" BOT active
 	statusClassicPattern = regexp.MustCompile(`^#\s*(\d+)\s+"([^"]*)"\s+(\S+)(?:\s+(\d+:\d+(?::\d+)?)\s+(\d+)\s+(\d+)\s+(\S+)|\s+(\S+))?`)
-	// CS2 status table line:
+	// CS2 status table lines (verified against a real CS2 server):
 	//    0    12:34   45    0     active 786432 1.2.3.4:27005 'Player Name'
-	statusCS2Pattern = regexp.MustCompile(`^\s*(\d+)\s+(\d+:\d+(?::\d+)?)\s+(\d+)\s+(\d+)\s+(\S+)\s+\d+\s+(\S+)\s+'(.*)'\s*$`)
+	//    0      BOT    0    0     active      0 'Mangos'
+	// Bots carry "BOT" in the time column and have no address column.
+	statusCS2Pattern = regexp.MustCompile(`^\s*(\d+)\s+(BOT|\d+:\d+(?::\d+)?)\s+(\d+)\s+(\d+)\s+(\S+)\s+\d+(?:\s+(\S+))?\s+'(.*)'\s*$`)
 	// SteamID spellings accepted in status output and API input.
 	steamIDPattern    = regexp.MustCompile(`^(?:STEAM_[0-5]:[01]:\d{1,10}|\[U:1:\d{1,10}\]|7656\d{13})$`)
 	steamIDToken      = regexp.MustCompile(`STEAM_[0-5]:[01]:\d{1,10}|\[U:1:\d{1,10}\]|7656\d{13}`)
@@ -116,7 +118,7 @@ func parseStatusPlayers(output string) []playerEntry {
 				State:            match[5],
 				ConnectedSeconds: parseConnectedSeconds(match[2]),
 			}
-			entry.IsBot = strings.HasPrefix(entry.Name, "BOT ")
+			entry.IsBot = match[2] == "BOT" || strings.HasPrefix(entry.Name, "BOT ")
 			if addressPattern.MatchString(match[6]) {
 				entry.Address = match[6]
 			}

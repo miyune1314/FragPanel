@@ -258,3 +258,23 @@ func TestBanWithoutSteamIDChineseError(t *testing.T) {
 		t.Fatalf("ban without steamId = %d: %s", recorder.Code, recorder.Body.String())
 	}
 }
+
+// TestParseStatusPlayersCS2Bots uses the real CS2 bot table rows: "BOT"
+// in the time column and no address column.
+func TestParseStatusPlayersCS2Bots(t *testing.T) {
+	output := "---------players--------\n" +
+		"  id     time ping loss      state   rate adr name\n" +
+		"   0      BOT    0    0     active      0 'Mangos'\n" +
+		"   1      BOT    0    0     active      0 'Rezan'\n" +
+		"#end\n"
+	players := parseStatusPlayers(output)
+	if len(players) != 2 {
+		t.Fatalf("players = %#v, want 2 bots", players)
+	}
+	if players[0].Name != "Mangos" || !players[0].IsBot || players[0].State != "active" || players[0].Address != "" {
+		t.Fatalf("players[0] = %#v", players[0])
+	}
+	if players[1].Name != "Rezan" || !players[1].IsBot || players[1].UserID != 1 {
+		t.Fatalf("players[1] = %#v", players[1])
+	}
+}

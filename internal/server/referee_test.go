@@ -79,4 +79,13 @@ func TestParseCvarValue(t *testing.T) {
 	if _, ok := parseCvarValue(output, "tv_delay"); ok {
 		t.Fatal("unexpected match for absent cvar")
 	}
+	// CS2 answers cvar queries unquoted (verified on a real server).
+	value, ok = parseCvarValue("mp_maxrounds = 24\n", "mp_maxrounds")
+	if !ok || value != "24" {
+		t.Fatalf("unquoted: got %q, %v", value, ok)
+	}
+	value, ok = parseCvarValue("tv_delay = 105\n", "tv_delay")
+	if !ok || value != "105" {
+		t.Fatalf("unquoted tv_delay: got %q, %v", value, ok)
+	}
 }
