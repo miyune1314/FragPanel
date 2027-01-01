@@ -8,6 +8,7 @@ import {
   NEmpty,
   NGrid,
   NGridItem,
+  NSelect,
   NIcon,
   NSpace,
   NSpin,
@@ -21,6 +22,7 @@ import type { InstanceStatus } from '../api/client'
 import {
   features2Api,
   type MetricSample,
+  type MetricsRange,
   type SystemMetrics,
 } from '../api/features2'
 
@@ -34,6 +36,17 @@ const system = ref<SystemMetrics | null>(null)
 const loading = ref(true)
 const loadError = ref('')
 const autoRefresh = ref(true)
+const range = ref<MetricsRange>('live')
+const retentionDays = ref<number | undefined>(undefined)
+const rangeOptions = [
+  { label: '实时', value: 'live' },
+  { label: '近 1 小时', value: '1h' },
+  { label: '近 6 小时', value: '6h' },
+  { label: '近 24 小时', value: '24h' },
+  { label: '近 3 天', value: '3d' },
+  { label: '近 7 天', value: '7d' },
+  { label: '近 30 天', value: '30d' },
+]
 let timer: number | undefined
 
 const CHART_W = 600
@@ -122,9 +135,16 @@ const timeRangeText = computed(() => {
   if (samples.value.length === 0) return ''
   const fmt = (at: string | number) => {
     const date = new Date(at)
-    return Number.isNaN(date.getTime())
-      ? String(at)
-      : date.toLocaleTimeString('zh-CN', { hour12: false })
+    if (Number.isNaN(date.getTime())) return String(at)
+    return range.value === 'live' || range.value === '1h'
+      ? date.toLocaleTimeString('zh-CN', { hour12: false })
+      : date.toLocaleString('zh-CN', {
+          month: 'numeric',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        })
   }
   return `${fmt(samples.value[0].at)} – ${fmt(samples.value[samples.value.length - 1].at)} · 共 ${samples.value.length} 个采样点`
 })
@@ -164,11 +184,12 @@ async function load(silent = false) {
   if (!silent) loading.value = true
   try {
     const [metrics, sys] = await Promise.all([
-      features2Api.instanceMetrics(props.instanceId),
+      features2Api.instanceMetrics(props.instanceId, range.value),
       features2Api.systemMetrics().catch(() => null),
     ])
     samples.value = metrics.samples
     running.value = metrics.running
+    retentionDays.value = metrics.retentionDays
     system.value = sys
     loadError.value = ''
   } catch (err) {
@@ -183,6 +204,7 @@ async function load(silent = false) {
 }
 
 watch(() => props.instanceId, () => void load())
+watch(range, () => void load())
 
 onMounted(() => {
   void load()
@@ -203,8 +225,17 @@ onBeforeUnmount(() => window.clearInterval(timer))
         <n-text v-if="timeRangeText" depth="3" style="font-size: 12.5px">
           {{ timeRangeText }}
         </n-text>
+        <n-text v-if="retentionDays" depth="3" style="font-size: 12.5px">
+          历史保留 {{ retentionDays }} 天（设置中可改）
+        </n-text>
       </n-space>
       <n-space align="center" :size="10">
+        <n-select
+          v-model:value="range"
+          :options="rangeOptions"
+          size="small"
+          style="width: 110px"
+        />
         <n-space align="center" :size="6">
           <n-switch v-model:value="autoRefresh" size="small" />
           <n-text depth="3" style="font-size: 12.5px">自动刷新（5 秒）</n-text>

@@ -124,7 +124,10 @@ export interface MetricSample {
 export interface InstanceMetrics {
   samples: MetricSample[]
   running: boolean
+  retentionDays?: number
 }
+
+export type MetricsRange = 'live' | '1h' | '6h' | '24h' | '3d' | '7d' | '30d'
 
 /** Shape is intentionally loose; the UI shows whichever fields arrive. */
 export interface SystemMetrics {
@@ -341,14 +344,23 @@ export const features2Api = {
   },
 
   // Metrics
-  async instanceMetrics(id: string): Promise<InstanceMetrics> {
-    const body = await request<unknown>(`${inst(id)}/metrics`)
+  async instanceMetrics(
+    id: string,
+    range: MetricsRange = 'live',
+  ): Promise<InstanceMetrics> {
+    const body = await request<unknown>(
+      `${inst(id)}/metrics?range=${encodeURIComponent(range)}`,
+    )
     const samples = asArray<MetricSample>(body, ['samples', 'items'])
     const running =
       body && typeof body === 'object' && !Array.isArray(body)
         ? Boolean((body as { running?: unknown }).running)
         : samples.length > 0
-    return { samples, running }
+    const retentionDays =
+      body && typeof body === 'object' && !Array.isArray(body)
+        ? Number((body as { retentionDays?: unknown }).retentionDays) || undefined
+        : undefined
+    return { samples, running, retentionDays }
   },
 
   systemMetrics(): Promise<SystemMetrics> {

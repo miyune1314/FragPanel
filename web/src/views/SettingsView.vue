@@ -10,6 +10,7 @@ import {
   NFormItem,
   NInput,
   NInputNumber,
+  NSelect,
   NSpace,
   NSpin,
   useMessage,
@@ -34,7 +35,17 @@ const loadError = ref('')
 const settings = ref<PanelSettings | null>(null)
 const system = ref<SystemInfo | null>(null)
 
-const panelForm = reactive({ panelName: '', sessionTtlHours: 168 as number | null })
+const panelForm = reactive({
+  panelName: '',
+  sessionTtlHours: 168 as number | null,
+  metricsRetentionDays: 3,
+})
+const retentionOptions = [
+  { label: '1 天', value: 1 },
+  { label: '3 天（默认）', value: 3 },
+  { label: '7 天', value: 7 },
+  { label: '30 天', value: 30 },
+]
 const savingPanel = ref(false)
 
 const passwordForm = reactive({ current: '', next: '', confirm: '' })
@@ -67,6 +78,7 @@ async function load() {
     if (loadedSettings) {
       panelForm.panelName = loadedSettings.panelName
       panelForm.sessionTtlHours = loadedSettings.sessionTtlHours
+      panelForm.metricsRetentionDays = loadedSettings.metricsRetentionDays ?? 3
     }
   } catch (err) {
     loadError.value = err instanceof Error ? err.message : '加载设置失败'
@@ -93,6 +105,7 @@ async function onSavePanel() {
     settings.value = await api.updateSettings({
       panelName: panelForm.panelName.trim(),
       sessionTtlHours: panelForm.sessionTtlHours,
+      metricsRetentionDays: panelForm.metricsRetentionDays,
     })
     message.success('面板设置已保存')
   } catch (err) {
@@ -175,6 +188,16 @@ onMounted(load)
                   style="width: 160px"
                 />
                 <span>小时</span>
+              </n-space>
+            </n-form-item>
+            <n-form-item label="监控保留" path="metricsRetentionDays">
+              <n-space align="center" :size="8">
+                <n-select
+                  v-model:value="panelForm.metricsRetentionDays"
+                  :options="retentionOptions"
+                  style="width: 160px"
+                />
+                <span>实例监控历史采样保留时长</span>
               </n-space>
             </n-form-item>
           </n-form>

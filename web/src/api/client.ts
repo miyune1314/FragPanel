@@ -77,6 +77,7 @@ export interface QuickCreateInput extends InstanceInput, SetupInput {
 export interface PanelSettings {
   panelName: string
   sessionTtlHours: number
+  metricsRetentionDays?: number
   version: string
   dataDir: string
 }
@@ -359,6 +360,7 @@ export const api = {
   async updateSettings(input: {
     panelName: string
     sessionTtlHours: number
+    metricsRetentionDays?: number
   }): Promise<PanelSettings> {
     const settings = await request<PanelSettings>('/api/settings', {
       method: 'PUT',

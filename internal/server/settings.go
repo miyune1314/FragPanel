@@ -20,7 +20,8 @@ func (s *Server) settingsResponse() map[string]any {
 	value := s.currentSettings()
 	return map[string]any{
 		"panelName": value.PanelName, "sessionTtlHours": value.SessionTtlHours,
-		"version": version, "dataDir": s.dataDir,
+		"metricsRetentionDays": normalizeMetricsRetentionDays(value.MetricsRetentionDays),
+		"version":              version, "dataDir": s.dataDir,
 	}
 }
 
@@ -43,6 +44,16 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "sessionTtlHours must be between 1 and 8760")
 		return
 	}
+	if input.MetricsRetentionDays == 0 {
+		// Older clients omit the field; keep the current value.
+		input.MetricsRetentionDays = normalizeMetricsRetentionDays(s.currentSettings().MetricsRetentionDays)
+	}
+	if !validMetricsRetentionDays(input.MetricsRetentionDays) {
+		writeError(w, http.StatusBadRequest, "metricsRetentionDays must be one of 1, 3, 7, 30")
+		return
+	}
+	// Fields not editable through this endpoint must survive the save.
+	input.SessionIdleTimeoutHours = s.currentSettings().SessionIdleTimeoutHours
 	if err := s.store.SaveSettings(input); err != nil {
 		writeError(w, http.StatusInternalServerError, "could not save settings")
 		return
@@ -53,6 +64,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	s.sessionM.Lock()
 	s.sessionTTL = time.Duration(input.SessionTtlHours) * time.Hour
 	s.sessionM.Unlock()
+	go s.pruneMetricsHistory()
 	writeJSON(w, http.StatusOK, s.settingsResponse())
 }
 
