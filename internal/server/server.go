@@ -163,6 +163,8 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/instances/{id}/logs", s.requireRole(store.RoleViewer, s.logs))
 	api.HandleFunc("POST /api/instances/{id}/rcon", s.requireRole(store.RoleOperator, s.rcon))
 	api.HandleFunc("POST /api/instances/{id}/command", s.requireRole(store.RoleOperator, s.command))
+	api.HandleFunc("POST /api/instances/{id}/referee", s.requireRole(store.RoleOperator, s.referee))
+	api.HandleFunc("GET /api/instances/{id}/referee/status", s.requireRole(store.RoleViewer, s.refereeStatus))
 	api.HandleFunc("GET /api/instances/{id}/files", s.requireRole(store.RoleViewer, s.listFiles))
 	api.HandleFunc("GET /api/instances/{id}/files/content", s.requireRole(store.RoleViewer, s.readFile))
 	api.HandleFunc("PUT /api/instances/{id}/files/content", s.requireRole(store.RoleOperator, s.writeFile))
