@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   NButton,
@@ -8,17 +8,25 @@ import {
   NGi,
   NGrid,
   NIcon,
+  NInput,
+  NSkeleton,
   NSpace,
   NSpin,
   NText,
   useMessage,
 } from 'naive-ui'
-import { AddOutline, FlashOutline, RefreshOutline } from '@vicons/ionicons5'
+import { AddOutline, FlashOutline, RefreshOutline, SearchOutline } from '@vicons/ionicons5'
 import { api, type Instance } from '../api/client'
 import StatusTag from '../components/StatusTag.vue'
 import InstanceActions from '../components/InstanceActions.vue'
-import InstanceFormModal from '../components/InstanceFormModal.vue'
-import QuickCreateModal from '../components/QuickCreateModal.vue'
+import { defineAsyncComponent } from 'vue'
+// Creation wizards load on demand, not with the list.
+const InstanceFormModal = defineAsyncComponent(
+  () => import('../components/InstanceFormModal.vue'),
+)
+const QuickCreateModal = defineAsyncComponent(
+  () => import('../components/QuickCreateModal.vue'),
+)
 
 const router = useRouter()
 const message = useMessage()
@@ -27,6 +35,17 @@ const instances = ref<Instance[]>([])
 const loading = ref(true)
 const showCreate = ref(false)
 const showQuickCreate = ref(false)
+const query = ref('')
+const filtered = computed(() => {
+  const needle = query.value.trim().toLowerCase()
+  if (!needle) return instances.value
+  return instances.value.filter((inst) =>
+    [inst.name, inst.dir, inst.map ?? '', String(inst.port)]
+      .join(' ')
+      .toLowerCase()
+      .includes(needle),
+  )
+})
 let timer: number | undefined
 
 async function load(silent = false) {
@@ -80,7 +99,18 @@ onBeforeUnmount(() => window.clearInterval(timer))
   <div>
     <div class="page-head fp-enter">
       <h2 class="page-title">服务器实例</h2>
-      <n-space :size="8">
+      <n-space :size="8" :wrap="true" class="page-actions">
+        <n-input
+          v-model:value="query"
+          data-fp-search
+          clearable
+          placeholder="搜索实例（ / ）"
+          style="width: 200px; max-width: 60vw"
+        >
+          <template #prefix>
+            <n-icon><search-outline /></n-icon>
+          </template>
+        </n-input>
         <n-button :loading="loading" @click="load()">
           <template #icon>
             <n-icon><refresh-outline /></n-icon>
@@ -102,10 +132,17 @@ onBeforeUnmount(() => window.clearInterval(timer))
       </n-space>
     </div>
 
-    <n-spin :show="loading && instances.length === 0">
+    <div v-if="loading && instances.length === 0" class="skeleton-grid" aria-hidden="true">
+      <n-skeleton v-for="i in 3" :key="i" height="168px" :sharp="false" />
+    </div>
+    <n-spin v-else :show="false">
       <n-empty
-        v-if="!loading && instances.length === 0"
-        description="还没有实例。用「快速创建」向导几步配好一台 CS2 服务器，或手动新建。"
+        v-if="!loading && filtered.length === 0"
+        :description="
+          instances.length === 0
+            ? '还没有实例。用「快速创建」向导几步配好一台 CS2 服务器，或手动新建。'
+            : `没有匹配「${query}」的实例。`
+        "
         style="padding: 64px 0"
       >
         <template #extra>
@@ -120,7 +157,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
 
       <n-grid v-else cols="1 720:2 1080:3" :x-gap="16" :y-gap="16">
         <n-gi
-          v-for="(inst, index) in instances"
+          v-for="(inst, index) in filtered"
           :key="inst.id"
           class="fp-enter"
           :style="{ '--fp-delay': `${Math.min(index, 8) * 45}ms` }"
@@ -182,7 +219,21 @@ onBeforeUnmount(() => window.clearInterval(timer))
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
   margin-bottom: 20px;
+}
+
+.skeleton-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
+  gap: 16px;
+}
+
+@media (max-width: 560px) {
+  .page-actions {
+    width: 100%;
+  }
 }
 
 .page-title {

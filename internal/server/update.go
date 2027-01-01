@@ -20,6 +20,10 @@ type updateCheckResult struct {
 	ReleaseURL      string `json:"releaseUrl"`
 	CheckedAt       string `json:"checkedAt"`
 	Error           string `json:"error,omitempty"`
+	// Code/Hint classify a failed check for the UI; additive fields,
+	// older frontends ignore them.
+	Code string `json:"code,omitempty"`
+	Hint string `json:"hint,omitempty"`
 }
 
 // githubLatestReleaseURL is a variable so tests can point it at an
@@ -30,29 +34,39 @@ const (
 	updateCacheTTL        = time.Hour
 	updateCacheFailureTTL = 5 * time.Minute
 	updateCheckTimeout    = 5 * time.Second
+	// updateForceMinInterval rate-limits ?force=1 so the bypass cannot
+	// be turned into a GitHub API hammer.
+	updateForceMinInterval = 30 * time.Second
 )
 
 // Package-level cache: the version is fixed for the life of the process,
 // so one cached result serves every request. Failures are cached briefly
 // too, so a broken network cannot be turned into a GitHub API hammer.
 var updateCache struct {
-	mu      sync.Mutex
-	result  *updateCheckResult
-	expires time.Time
+	mu        sync.Mutex
+	result    *updateCheckResult
+	expires   time.Time
+	checkedAt time.Time
 }
 
-func (s *Server) updateCheck(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, checkForUpdate())
+func (s *Server) updateCheck(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, checkForUpdateForce(forceRequested(r)))
 }
 
 // checkForUpdate never fails hard: network or API problems come back in
 // the Error field with UpdateAvailable=false, so the panel UI can show a
 // quiet notice instead of an error page.
-func checkForUpdate() updateCheckResult {
+func checkForUpdate() updateCheckResult { return checkForUpdateForce(false) }
+
+// checkForUpdateForce additionally honours ?force=1: it bypasses the TTL
+// cache, but never re-checks more often than updateForceMinInterval.
+func checkForUpdateForce(force bool) updateCheckResult {
 	updateCache.mu.Lock()
 	defer updateCache.mu.Unlock()
 	if updateCache.result != nil && time.Now().Before(updateCache.expires) {
-		return *updateCache.result
+		if !force || time.Since(updateCache.checkedAt) < updateForceMinInterval {
+			return *updateCache.result
+		}
 	}
 	result, ok := fetchLatestRelease()
 	ttl := updateCacheTTL
@@ -61,7 +75,8 @@ func checkForUpdate() updateCheckResult {
 	}
 	cached := result
 	updateCache.result = &cached
-	updateCache.expires = time.Now().Add(ttl)
+	updateCache.checkedAt = time.Now()
+	updateCache.expires = updateCache.checkedAt.Add(ttl)
 	return result
 }
 
@@ -77,19 +92,22 @@ func fetchLatestRelease() (updateCheckResult, bool) {
 	req, err := http.NewRequest(http.MethodGet, githubLatestReleaseURL, nil)
 	if err != nil {
 		result.Error = "无法构造更新检查请求：" + err.Error()
+		result.Code, result.Hint = "update_check_failed", "请稍后重试；若持续失败，检查面板的网络与代理设置"
 		return result, false
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "FragPanel/"+version)
 	resp, err := client.Do(req)
 	if err != nil {
-		result.Error = "无法连接 GitHub 检查更新：" + err.Error()
+		result.Error = "无法连接 GitHub 检查更新，请检查服务器网络或代理设置后重试（原始错误：" + err.Error() + "）"
+		result.Code, result.Hint = "network_unreachable", "确认服务器可访问 api.github.com（HTTPS），或配置代理后重试"
 		return result, false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		result.Error = fmt.Sprintf("GitHub 更新检查失败（HTTP %d）", resp.StatusCode)
+		result.Error = fmt.Sprintf("GitHub 更新检查失败（HTTP %d），请稍后重试", resp.StatusCode)
+		result.Code, result.Hint = "update_check_failed", "GitHub 接口暂时不可用或触发限流，稍后重新检查即可，不影响面板使用"
 		return result, false
 	}
 	var release struct {

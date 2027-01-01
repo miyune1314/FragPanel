@@ -149,13 +149,13 @@ func (s *Server) installSteamCMD(w http.ResponseWriter, r *http.Request) {
 		Dir string `json:"dir"`
 	}
 	if err := decodeJSON(r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		writeCodedError(w, http.StatusBadRequest, "invalid_request", "请求内容不是有效的 JSON", "刷新页面后重试；若持续出现，请查看面板日志")
 		return
 	}
 	s.steam.mu.Lock()
 	if s.steam.state == "downloading" || s.steam.state == "extracting" {
 		s.steam.mu.Unlock()
-		writeError(w, http.StatusConflict, "SteamCMD installation is already running")
+		writeCodedError(w, http.StatusConflict, "steamcmd_install_running", "SteamCMD 正在安装中", "等待当前安装完成后再重试，可在本页查看安装进度")
 		return
 	}
 	dir := strings.TrimSpace(input.Dir)
@@ -165,10 +165,10 @@ func (s *Server) installSteamCMD(w http.ResponseWriter, r *http.Request) {
 	absDir, err := filepath.Abs(dir)
 	if err != nil {
 		s.steam.mu.Unlock()
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeFriendlyError(w, http.StatusBadRequest, err, "steamcmd")
 		return
 	}
-	s.steam.state, s.steam.message = "downloading", "Downloading the official SteamCMD package"
+	s.steam.state, s.steam.message = "downloading", "正在下载官方 SteamCMD 安装包…"
 	if s.steam.path == "" {
 		s.steam.path = ""
 	}
@@ -189,29 +189,29 @@ func (s *Server) runSteamCMDInstall(dir string) {
 	if runtime.GOOS == "windows" {
 		packageURL, archiveKind = steamCMDWindowsURL, "zip"
 	} else if runtime.GOOS != "linux" {
-		s.setSteamState("error", "SteamCMD installation is supported on Linux and Windows")
+		s.setSteamState("error", "当前系统不支持一键安装 SteamCMD。建议：在 Linux 或 Windows 主机上运行面板，或手动安装 SteamCMD 后在实例配置中填写其路径")
 		return
 	}
 	data, err := getLimited(packageURL, steamCMDDownloadLimit, "application/octet-stream")
 	if err != nil {
-		s.setSteamState("error", err.Error())
+		s.setSteamState("error", friendlyMessage(err, "steamcmd"))
 		return
 	}
-	s.setSteamState("extracting", "Extracting SteamCMD")
+	s.setSteamState("extracting", "正在解压 SteamCMD…")
 	if err := os.MkdirAll(dir, 0750); err != nil {
-		s.setSteamState("error", err.Error())
+		s.setSteamState("error", friendlyMessage(err, "steamcmd"))
 		return
 	}
 	var binary string
 	if archiveKind == "zip" {
 		if err := extractZip(data, dir, 250<<20); err != nil {
-			s.setSteamState("error", err.Error())
+			s.setSteamState("error", friendlyMessage(err, "steamcmd"))
 			return
 		}
 		binary = filepath.Join(dir, "steamcmd.exe")
 	} else {
 		if err := extractTarGzip(data, dir, 250<<20); err != nil {
-			s.setSteamState("error", err.Error())
+			s.setSteamState("error", friendlyMessage(err, "steamcmd"))
 			return
 		}
 		binary = filepath.Join(dir, "steamcmd.sh")
@@ -219,34 +219,35 @@ func (s *Server) runSteamCMDInstall(dir string) {
 	info, err := os.Stat(binary)
 	if err != nil || !info.Mode().IsRegular() {
 		if err == nil {
-			err = errors.New("SteamCMD executable is not a regular file")
+			err = errors.New("SteamCMD 可执行文件不是普通文件")
 		}
-		s.setSteamState("error", fmt.Sprintf("SteamCMD executable missing after extraction: %v", err))
+		s.setSteamState("error", "SteamCMD 解压后缺少可执行文件，安装包可能已损坏。建议：检查磁盘空间后重新安装。（原始错误："+err.Error()+"）")
 		return
 	}
 	if err := os.Chmod(binary, 0755); err != nil {
-		s.setSteamState("error", err.Error())
+		s.setSteamState("error", friendlyMessage(err, "steamcmd"))
 		return
 	}
 	if runtime.GOOS == "linux" {
 		inner := filepath.Join(dir, "linux32", "steamcmd")
 		if info, statErr := os.Stat(inner); statErr == nil && info.Mode().IsRegular() {
 			if err := os.Chmod(inner, 0755); err != nil {
-				s.setSteamState("error", err.Error())
+				s.setSteamState("error", friendlyMessage(err, "steamcmd"))
 				return
 			}
 		}
 	}
 	if err := s.store.SaveManagedSteamCMD(binary); err != nil {
-		s.setSteamState("error", err.Error())
+		s.setSteamState("error", friendlyMessage(err, "steamcmd"))
 		return
 	}
 	s.steam.mu.Lock()
-	message := "SteamCMD installed"
+	message := "SteamCMD 安装完成"
 	if syscheck.Missing32BitLoader() {
-		message = "SteamCMD installed, but it cannot run yet: " + syscheck.Hint32BitLibs
+		message = "SteamCMD 已安装，但还不能运行：" + syscheck.Hint32BitLibs
 	}
 	s.steam.path, s.steam.state, s.steam.message = binary, "done", message
 	s.steam.mu.Unlock()
 	s.manager.SetManagedSteamCMD(binary)
+	s.invalidateChecklistCache()
 }

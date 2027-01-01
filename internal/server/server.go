@@ -29,7 +29,12 @@ var version = "dev"
 
 type session struct {
 	username string
+	// expires is the absolute expiry (login time + sessionTTL);
+	// lastSeen drives the idle expiry. Activity extends neither the
+	// absolute deadline nor the cookie, only lastSeen.
+	created  time.Time
 	expires  time.Time
+	lastSeen time.Time
 }
 
 type Server struct {
@@ -42,11 +47,16 @@ type Server struct {
 	settings   store.Settings
 	settingsMu sync.RWMutex
 	sessionTTL time.Duration
-	sessions   map[string]session
-	sessionM   sync.Mutex
-	steam      *steamCMDManager
-	pluginMu   sync.Mutex
-	pluginJobs map[string]PluginJob
+	// sessionIdle is the configured idle timeout; zero derives it
+	// from sessionTTL (see idleTimeoutLocked). Immutable after New.
+	sessionIdle  time.Duration
+	sessions     map[string]session
+	sessionM     sync.Mutex
+	loginLimiter loginLimiter
+	audit        *auditLog
+	steam        *steamCMDManager
+	pluginMu     sync.Mutex
+	pluginJobs   map[string]PluginJob
 	// featuresMu guards load-modify-save cycles of the feature JSON files
 	// (schedules, workshop, shares, plugin versions) and schedFired.
 	featuresMu sync.Mutex
@@ -129,6 +139,15 @@ func New(dataDir, initialPassword string) (*Server, string, error) {
 		sessions:   make(map[string]session), steam: &steamCMDManager{path: managedPath, state: "idle"},
 		pluginJobs: make(map[string]PluginJob), schedFired: make(map[string]string),
 	}
+	if settings.SessionIdleTimeoutHours >= 1 && settings.SessionIdleTimeoutHours <= 8760 {
+		srv.sessionIdle = time.Duration(settings.SessionIdleTimeoutHours) * time.Hour
+	}
+	audit, err := openAuditLog(st.DataDir())
+	if err != nil {
+		// Keep booting with an in-memory audit log, but say so.
+		fmt.Fprintf(os.Stderr, "fragpanel: audit log unavailable, keeping entries in memory only: %v\n", err)
+	}
+	srv.audit = audit
 	srv.startScheduler()
 	return srv, generated, nil
 }
@@ -226,6 +245,8 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/users", s.requireRole(store.RoleAdmin, s.createUser))
 	api.HandleFunc("PUT /api/users/{username}", s.requireRole(store.RoleAdmin, s.updateUser))
 	api.HandleFunc("DELETE /api/users/{username}", s.requireRole(store.RoleAdmin, s.deleteUser))
+	api.HandleFunc("GET /api/audit", s.requireRole(store.RoleAdmin, s.listAudit))
+	audited := s.auditMiddleware(api)
 	spa := webui.Handler()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" {
@@ -238,11 +259,13 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
-			if r.URL.Path != "/api/login" && r.URL.Path != "/api/logout" && r.URL.Path != "/api/me" && !strings.HasPrefix(r.URL.Path, "/api/public/") && !s.authenticated(r) {
-				writeError(w, http.StatusUnauthorized, "unauthorized")
-				return
+			if r.URL.Path != "/api/login" && r.URL.Path != "/api/logout" && r.URL.Path != "/api/me" && !strings.HasPrefix(r.URL.Path, "/api/public/") {
+				if _, result := s.authenticate(r); result != authOK {
+					writeAuthError(w, result)
+					return
+				}
 			}
-			api.ServeHTTP(w, r)
+			audited.ServeHTTP(w, r)
 			return
 		}
 		spa.ServeHTTP(w, r)
@@ -257,6 +280,14 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 
 func writeError(w http.ResponseWriter, status int, message string) {
 	writeJSON(w, status, map[string]string{"error": message})
+}
+
+// writeErrorCode adds a machine-readable "code" next to the existing
+// "error" message, so the frontend can tell "session expired, show the
+// login page" from other 401s without matching message text. The
+// "error" field is unchanged for existing clients.
+func writeErrorCode(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, map[string]string{"error": message, "code": code})
 }
 
 func decodeJSON(r *http.Request, dest any) error {
@@ -275,6 +306,116 @@ func (s *Server) newToken() (string, error) {
 
 var dummyPasswordHash = []byte("$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy")
 
+// loginLimiter throttles password guessing per (client IP, username):
+// after loginMaxFailures failures inside loginFailureWindow the pair
+// is locked out, with the lock doubling on each further lockout
+// (1m, 5m, 15m, then capped at 1h). A successful login clears the
+// pair. Keying on IP+username means an attacker cannot lock the real
+// admin out from elsewhere, and a shared NAT address does not lock
+// out other usernames. The zero value is ready to use.
+const (
+	loginMaxFailures    = 5
+	loginFailureWindow  = 15 * time.Minute
+	loginLockoutMax     = time.Hour
+	loginLimiterMaxKeys = 4096
+)
+
+var loginLockoutSteps = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, loginLockoutMax}
+
+type loginAttempt struct {
+	failures    int
+	windowStart time.Time
+	lockouts    int
+	lockedUntil time.Time
+	lastSeen    time.Time
+}
+
+type loginLimiter struct {
+	mu       sync.Mutex
+	attempts map[string]*loginAttempt
+}
+
+func loginKey(ip, username string) string { return ip + "\x00" + username }
+
+// retryAfter reports how long the pair must still wait, 0 if an
+// attempt is allowed now.
+func (l *loginLimiter) retryAfter(ip, username string, now time.Time) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	attempt := l.attempts[loginKey(ip, username)]
+	if attempt == nil {
+		return 0
+	}
+	if wait := attempt.lockedUntil.Sub(now); wait > 0 {
+		return wait
+	}
+	return 0
+}
+
+// recordFailure counts one bad-password attempt and returns the
+// lockout duration if this failure triggered a lock, else 0.
+func (l *loginLimiter) recordFailure(ip, username string, now time.Time) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.attempts == nil {
+		l.attempts = make(map[string]*loginAttempt)
+	}
+	key := loginKey(ip, username)
+	attempt := l.attempts[key]
+	if attempt == nil {
+		if len(l.attempts) >= loginLimiterMaxKeys {
+			l.pruneLocked(now)
+		}
+		attempt = &loginAttempt{windowStart: now}
+		l.attempts[key] = attempt
+	}
+	attempt.lastSeen = now
+	if now.Sub(attempt.windowStart) > loginFailureWindow {
+		attempt.failures = 0
+		attempt.windowStart = now
+	}
+	attempt.failures++
+	if attempt.failures < loginMaxFailures {
+		return 0
+	}
+	step := attempt.lockouts
+	if step >= len(loginLockoutSteps) {
+		step = len(loginLockoutSteps) - 1
+	}
+	lock := loginLockoutSteps[step]
+	attempt.lockouts++
+	attempt.lockedUntil = now.Add(lock)
+	attempt.failures = 0
+	attempt.windowStart = now
+	return lock
+}
+
+func (l *loginLimiter) recordSuccess(ip, username string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.attempts, loginKey(ip, username))
+}
+
+// pruneLocked drops entries that are neither locked nor recently
+// active, bounding memory under a username-spraying attack.
+func (l *loginLimiter) pruneLocked(now time.Time) {
+	for key, attempt := range l.attempts {
+		if attempt.lockedUntil.Before(now) && now.Sub(attempt.lastSeen) > loginFailureWindow {
+			delete(l.attempts, key)
+		}
+	}
+	// Still full of fresh entries: drop the oldest-seen ones.
+	for len(l.attempts) >= loginLimiterMaxKeys {
+		oldestKey, oldest := "", time.Time{}
+		for key, attempt := range l.attempts {
+			if oldestKey == "" || attempt.lastSeen.Before(oldest) {
+				oldestKey, oldest = key, attempt.lastSeen
+			}
+		}
+		delete(l.attempts, oldestKey)
+	}
+}
+
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Username string `json:"username"`
@@ -287,6 +428,21 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if input.Username == "" {
 		input.Username = "admin"
 	}
+	ip := clientIP(r)
+	if wait := s.loginLimiter.retryAfter(ip, input.Username, time.Now()); wait > 0 {
+		seconds := int(wait.Seconds()) + 1
+		w.Header().Set("Retry-After", fmt.Sprint(seconds))
+		s.recordAudit(auditEntry{
+			Actor: input.Username, IP: ip, Action: "login.locked",
+			Detail: fmt.Sprintf("retry after %ds", seconds), Status: http.StatusTooManyRequests,
+		})
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{
+			"error":             fmt.Sprintf("登录失败次数过多，请在 %d 秒后再试", seconds),
+			"code":              "login_rate_limited",
+			"retryAfterSeconds": seconds,
+		})
+		return
+	}
 	s.usersMu.RLock()
 	user, ok := s.users[input.Username]
 	s.usersMu.RUnlock()
@@ -296,16 +452,27 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	validPassword := bcrypt.CompareHashAndPassword(hash, []byte(input.Password)) == nil
 	if !ok || !validPassword {
-		writeError(w, http.StatusUnauthorized, "invalid username or password")
+		s.loginLimiter.recordFailure(ip, input.Username, time.Now())
+		s.recordAudit(auditEntry{
+			Actor: input.Username, IP: ip, Action: "login.failure",
+			Status: http.StatusUnauthorized,
+		})
+		writeErrorCode(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
 		return
 	}
 	s.usersMu.RLock()
 	currentUser, exists := s.users[input.Username]
 	if !exists || currentUser.Hash != user.Hash {
 		s.usersMu.RUnlock()
-		writeError(w, http.StatusUnauthorized, "invalid username or password")
+		s.loginLimiter.recordFailure(ip, input.Username, time.Now())
+		s.recordAudit(auditEntry{
+			Actor: input.Username, IP: ip, Action: "login.failure",
+			Status: http.StatusUnauthorized,
+		})
+		writeErrorCode(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
 		return
 	}
+	s.loginLimiter.recordSuccess(ip, input.Username)
 	s.sessionM.Lock()
 	ttl := s.sessionTTL
 	token, err := s.newToken()
@@ -315,15 +482,21 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not create session")
 		return
 	}
-	expires := time.Now().Add(ttl)
+	now := time.Now()
+	expires := now.Add(ttl)
+	idle := s.idleTimeoutLocked()
 	for existingToken, existing := range s.sessions {
-		if time.Now().After(existing.expires) {
+		if now.After(existing.expires) || now.Sub(existing.lastSeen) > idle {
 			delete(s.sessions, existingToken)
 		}
 	}
-	s.sessions[token] = session{username: input.Username, expires: expires}
+	s.sessions[token] = session{username: input.Username, created: now, expires: expires, lastSeen: now}
 	s.sessionM.Unlock()
 	s.usersMu.RUnlock()
+	s.recordAudit(auditEntry{
+		Actor: currentUser.Username, Role: string(currentUser.Role), IP: ip,
+		Action: "login.success", Status: http.StatusOK,
+	})
 	http.SetCookie(w, &http.Cookie{
 		Name: "fragpanel_session", Value: token, Path: "/", HttpOnly: true,
 		SameSite: http.SameSiteLaxMode, Expires: expires, MaxAge: int(ttl.Seconds()),
@@ -331,43 +504,102 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "username": currentUser.Username, "role": currentUser.Role})
 }
 
-func (s *Server) requestUser(r *http.Request) (store.User, bool) {
+// authResult distinguishes why authentication failed so the API can
+// return a precise 401 code: a session that existed but expired
+// (absolute or idle) is "session_expired" / "session_idle_timeout",
+// anything else is plain "unauthorized".
+type authResult int
+
+const (
+	authOK authResult = iota
+	authNone
+	authExpired
+	authIdleTimeout
+)
+
+func writeAuthError(w http.ResponseWriter, result authResult) {
+	switch result {
+	case authExpired:
+		writeErrorCode(w, http.StatusUnauthorized, "session_expired", "session expired, please log in again")
+	case authIdleTimeout:
+		writeErrorCode(w, http.StatusUnauthorized, "session_idle_timeout", "session timed out due to inactivity, please log in again")
+	default:
+		writeErrorCode(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
+	}
+}
+
+// defaultSessionIdle caps idle time when no explicit idle timeout is
+// configured: a week-long absolute TTL should not mean a stolen
+// cookie stays usable for a week without any activity.
+const defaultSessionIdle = 24 * time.Hour
+
+// idleTimeoutLocked resolves the idle timeout. The caller holds
+// sessionM (sessionTTL is guarded by it). The idle timeout never
+// exceeds the absolute TTL.
+func (s *Server) idleTimeoutLocked() time.Duration {
+	idle := s.sessionIdle
+	if idle <= 0 {
+		idle = defaultSessionIdle
+	}
+	if s.sessionTTL > 0 && idle > s.sessionTTL {
+		idle = s.sessionTTL
+	}
+	return idle
+}
+
+// authenticate resolves the session cookie to a user, enforcing both
+// the absolute expiry and the idle timeout, and refreshing lastSeen
+// on success. Expired sessions are deleted, so a second check of the
+// same cookie reports authNone; the first caller (the Handler gate or
+// requireRole) is the one that reports the precise code.
+func (s *Server) authenticate(r *http.Request) (store.User, authResult) {
 	cookie, err := r.Cookie("fragpanel_session")
 	if err != nil || cookie.Value == "" {
-		return store.User{}, false
+		return store.User{}, authNone
 	}
+	now := time.Now()
 	s.sessionM.Lock()
 	entry, ok := s.sessions[cookie.Value]
 	if !ok {
 		s.sessionM.Unlock()
-		return store.User{}, false
+		return store.User{}, authNone
 	}
-	if time.Now().After(entry.expires) {
+	if now.After(entry.expires) {
 		delete(s.sessions, cookie.Value)
 		s.sessionM.Unlock()
-		return store.User{}, false
+		return store.User{}, authExpired
 	}
+	if now.Sub(entry.lastSeen) > s.idleTimeoutLocked() {
+		delete(s.sessions, cookie.Value)
+		s.sessionM.Unlock()
+		return store.User{}, authIdleTimeout
+	}
+	entry.lastSeen = now
+	s.sessions[cookie.Value] = entry
 	s.sessionM.Unlock()
 	s.usersMu.RLock()
 	user, ok := s.users[entry.username]
 	s.usersMu.RUnlock()
-	return user, ok
+	if !ok {
+		return store.User{}, authNone
+	}
+	return user, authOK
 }
 
-func (s *Server) authenticated(r *http.Request) bool {
-	_, ok := s.requestUser(r)
-	return ok
+func (s *Server) requestUser(r *http.Request) (store.User, bool) {
+	user, result := s.authenticate(r)
+	return user, result == authOK
 }
 
 func (s *Server) requireRole(minimum store.Role, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		user, ok := s.requestUser(r)
-		if !ok {
-			writeError(w, http.StatusUnauthorized, "unauthorized")
+		user, result := s.authenticate(r)
+		if result != authOK {
+			writeAuthError(w, result)
 			return
 		}
 		if !user.Role.AtLeast(minimum) {
-			writeError(w, http.StatusForbidden, "forbidden")
+			writeErrorCode(w, http.StatusForbidden, "forbidden", "forbidden")
 			return
 		}
 		next(w, r)
@@ -375,6 +607,12 @@ func (s *Server) requireRole(minimum store.Role, next http.HandlerFunc) http.Han
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	if user, ok := s.requestUser(r); ok {
+		s.recordAudit(auditEntry{
+			Actor: user.Username, Role: string(user.Role), IP: clientIP(r),
+			Action: "logout", Status: http.StatusOK,
+		})
+	}
 	if cookie, err := r.Cookie("fragpanel_session"); err == nil {
 		s.sessionM.Lock()
 		delete(s.sessions, cookie.Value)
@@ -388,9 +626,9 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
-	user, ok := s.requestUser(r)
-	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
+	user, result := s.authenticate(r)
+	if result != authOK {
+		writeAuthError(w, result)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"authenticated": true, "username": user.Username, "role": user.Role})
@@ -438,9 +676,10 @@ func (s *Server) createInstance(w http.ResponseWriter, r *http.Request) {
 	}
 	created, err := s.manager.Create(item)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeFriendlyError(w, http.StatusBadRequest, err, "")
 		return
 	}
+	s.invalidateChecklistCache()
 	writeJSON(w, http.StatusCreated, created.Public())
 }
 
@@ -451,7 +690,7 @@ func mapManagerError(w http.ResponseWriter, err error) {
 	case errors.Is(err, process.ErrConflict):
 		writeError(w, http.StatusConflict, "instance state does not allow this operation")
 	default:
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeFriendlyError(w, http.StatusInternalServerError, err, "")
 	}
 }
 
@@ -475,10 +714,11 @@ func (s *Server) updateInstance(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, process.ErrNotFound) || errors.Is(err, process.ErrConflict) {
 			mapManagerError(w, err)
 		} else {
-			writeError(w, http.StatusBadRequest, err.Error())
+			writeFriendlyError(w, http.StatusBadRequest, err, "")
 		}
 		return
 	}
+	s.invalidateChecklistCache()
 	writeJSON(w, http.StatusOK, updated.Public())
 }
 
@@ -489,6 +729,7 @@ func (s *Server) deleteInstance(w http.ResponseWriter, r *http.Request) {
 		mapManagerError(w, err)
 		return
 	}
+	s.invalidateChecklistCache()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -499,6 +740,7 @@ func (s *Server) startInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.startCrashWatcher(item.ID)
+	s.invalidateChecklistCache()
 	s.notifyEvent("start", item.ID, "instance started")
 	writeJSON(w, http.StatusOK, item.Public())
 }
@@ -510,6 +752,7 @@ func (s *Server) stopInstance(w http.ResponseWriter, r *http.Request) {
 		mapManagerError(w, err)
 		return
 	}
+	s.invalidateChecklistCache()
 	s.notifyEvent("stop", item.ID, "instance stopped")
 	writeJSON(w, http.StatusOK, item.Public())
 }
@@ -522,6 +765,7 @@ func (s *Server) restartInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.startCrashWatcher(item.ID)
+	s.invalidateChecklistCache()
 	s.notifyEvent("restart", item.ID, "instance restarted")
 	writeJSON(w, http.StatusOK, item.Public())
 }
@@ -613,7 +857,7 @@ func (s *Server) rcon(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, process.ErrNotFound) {
 			mapManagerError(w, err)
 		} else {
-			writeError(w, http.StatusBadGateway, "RCON is unreachable")
+			writeFriendlyError(w, http.StatusBadGateway, err, "rcon")
 		}
 		return
 	}
@@ -636,7 +880,7 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	items, err := configfiles.List(dir)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeFriendlyError(w, http.StatusInternalServerError, err, "")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"files": items})

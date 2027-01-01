@@ -22,6 +22,7 @@ import {
   type SystemInfo,
 } from '../api/client'
 import SteamCmdCard from '../components/SteamCmdCard.vue'
+import AuditSection from '../components/AuditSection.vue'
 import NodesSection from '../components/NodesSection.vue'
 import WebhookSection from '../components/WebhookSection.vue'
 
@@ -245,6 +246,8 @@ onMounted(load)
         <nodes-section v-if="isAdmin" />
 
         <webhook-section v-if="isAdmin" />
+
+        <audit-section v-if="isAdmin" />
 
         <steam-cmd-card v-if="isAdmin" />
 

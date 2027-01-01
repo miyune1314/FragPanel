@@ -315,3 +315,53 @@ body .n-step .n-step-splitor {
     transform: none;
   }
 }
+
+/*
+ * Layout + narrow-screen rules.
+ * Tables keep their scroll-x and scroll horizontally inside the card;
+ * nothing may push the page itself wider than the viewport.
+ */
+.app-content-inner {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 24px 20px 48px;
+}
+
+body .n-data-table .n-data-table-wrapper {
+  overflow-x: auto;
+}
+body .n-tabs .n-tabs-nav-scroll-content {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+body .n-tabs .n-tabs-nav-scroll-content::-webkit-scrollbar {
+  display: none;
+}
+body .n-modal-container .n-card,
+body .n-dialog {
+  max-width: calc(100vw - 24px);
+}
+body .n-descriptions .n-descriptions-table-content {
+  word-break: break-all;
+}
+img,
+pre {
+  max-width: 100%;
+}
+
+@media (max-width: 720px) {
+  .app-content-inner {
+    padding: 16px 12px 40px;
+  }
+  /* Form rows and toolbars wrap instead of overflowing. */
+  body .n-form.n-form--inline .n-form-item {
+    margin-right: 8px;
+  }
+  body .n-space {
+    max-width: 100%;
+  }
+  body .n-input,
+  body .n-select {
+    max-width: 100%;
+  }
+}

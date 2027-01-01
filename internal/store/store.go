@@ -56,6 +56,11 @@ type User struct {
 type Settings struct {
 	PanelName       string `json:"panelName"`
 	SessionTtlHours int    `json:"sessionTtlHours"`
+	// SessionIdleTimeoutHours caps how long a session may sit unused
+	// before it expires, regardless of the absolute SessionTtlHours.
+	// Zero (including settings files written before this field
+	// existed) means the server default.
+	SessionIdleTimeoutHours int `json:"sessionIdleTimeoutHours,omitempty"`
 }
 
 func New(dir string) (*Store, error) {

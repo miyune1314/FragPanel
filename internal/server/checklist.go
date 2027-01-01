@@ -1,7 +1,9 @@
 package server
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -10,10 +12,214 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/zakonet/FragPanel/internal/instance"
 	"github.com/zakonet/FragPanel/internal/syscheck"
 )
+
+// --- Friendly (human-readable) errors -------------------------------------
+//
+// Raw Go/OS errors ("listen tcp :27015: bind: address already in use") mean
+// little to panel users. classifyError maps the failures users actually hit
+// to a stable machine-readable code plus a Chinese, actionable message and
+// repair hint. The JSON shape keeps the existing "error" field (now the
+// Chinese message with the hint appended, since the frontend displays it
+// verbatim) and adds "code", "hint" and "detail" (the raw error) fields;
+// older frontends simply ignore the extra fields.
+
+type friendlyError struct {
+	Code    string
+	Message string
+	Hint    string
+}
+
+// classifyError categorises err. context names the operation that failed
+// ("rcon", "steamcmd", or "") so generic network errors can be phrased for
+// the right subsystem.
+func classifyError(err error, context string) friendlyError {
+	if err == nil {
+		return friendlyError{Code: "error", Message: "未知错误"}
+	}
+	raw := err.Error()
+	lower := strings.ToLower(raw)
+	contains := func(parts ...string) bool {
+		for _, part := range parts {
+			if strings.Contains(lower, part) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case contains("address already in use", "only one usage of each socket address"):
+		return friendlyError{
+			Code:    "port_in_use",
+			Message: "端口已被占用，无法启动",
+			Hint:    "先停掉占用该端口的程序（可用 sudo ss -ltnup 查看占用者），或在实例配置中换一个游戏端口；面板端口冲突时修改环境变量 FRAGPANEL_PORT 后重启面板",
+		}
+	case contains("no space left on device", "free on disk", "磁盘空间不足"):
+		return friendlyError{
+			Code:    "disk_full",
+			Message: "磁盘空间不足",
+			Hint:    "清理无用文件或为数据目录所在文件系统扩容；CS2 服务器文件建议预留至少 80 GB，可用 df -h 查看剩余空间",
+		}
+	case contains("ld-linux.so.2", "32 位运行库", "32位运行库", "exec format error"):
+		return friendlyError{
+			Code:    "missing_32bit_libs",
+			Message: "缺少 SteamCMD 所需的 32 位运行库",
+			Hint:    "Debian/Ubuntu 执行 sudo apt update && sudo apt install -y lib32gcc-s1 lib32stdc++6；Fedora/RHEL 执行 sudo dnf install -y glibc.i686 libstdc++.i686，安装后重试",
+		}
+	case errors.Is(err, fs.ErrPermission) || contains("permission denied", "operation not permitted", "read-only file system", "cannot write there"):
+		return friendlyError{
+			Code:    "permission_denied",
+			Message: "权限不足，面板无法写入目标目录",
+			Hint:    "把实例目录放在面板数据目录下（如 /var/lib/fragpanel/<名称>），或将目录 chown 给面板服务用户并添加 systemd ReadWritePaths（systemctl edit fragpanel）后重启面板",
+		}
+	case contains("connection refused", "actively refused"):
+		if context == "rcon" || contains("rcon") {
+			return friendlyError{
+				Code:    "rcon_unreachable",
+				Message: "RCON 连接被拒绝，服务器可能尚未完全启动",
+				Hint:    "确认实例正在运行且已加载地图，检查实例配置中的 RCON 密码与游戏端口是否正确，稍等片刻再重试",
+			}
+		}
+		return friendlyError{
+			Code:    "connection_refused",
+			Message: "连接被拒绝，目标服务可能未启动",
+			Hint:    "确认目标服务正在运行、端口填写正确，并检查防火墙或云安全组是否放行",
+		}
+	case contains("i/o timeout", "deadline exceeded", "timed out", "no such host", "network is unreachable", "connection reset"):
+		return friendlyError{
+			Code:    "network_unreachable",
+			Message: "网络连接失败或超时",
+			Hint:    "检查服务器的网络与 DNS 设置；若使用代理或防火墙，确认已放行 Steam / GitHub 的 HTTPS 访问后重试",
+		}
+	case errors.Is(err, exec.ErrNotFound) || contains("executable file not found", "no cs2 executable", "executable is a directory"):
+		return friendlyError{
+			Code:    "executable_not_found",
+			Message: "找不到可执行文件，服务器文件可能尚未安装完整",
+			Hint:    "先在实例页面执行「安装/更新文件」下载 CS2 服务端，或检查实例配置中的可执行文件路径是否正确",
+		}
+	case contains("name and dir are required"):
+		return friendlyError{Code: "invalid_request", Message: "实例名称和目录不能为空", Hint: "填写名称与安装目录后重试"}
+	case contains("port must be between"):
+		return friendlyError{Code: "invalid_request", Message: "端口号无效", Hint: "端口需在 1 到 65535 之间，CS2 游戏端口常用 27015"}
+	case context == "steamcmd":
+		return friendlyError{
+			Code:    "steamcmd_failed",
+			Message: "SteamCMD 操作失败",
+			Hint:    "检查网络连接与磁盘剩余空间，确认已安装 32 位运行库后，在 SteamCMD 页面重新安装或重试更新",
+		}
+	case context == "rcon":
+		return friendlyError{
+			Code:    "rcon_failed",
+			Message: "RCON 命令执行失败",
+			Hint:    "确认实例正在运行、RCON 密码正确，查看实例日志排查后重试",
+		}
+	default:
+		return friendlyError{Code: "error", Message: raw}
+	}
+}
+
+// friendlyMessage renders a classified error as one display string for
+// places that only carry a message (e.g. SteamCMD install status).
+func friendlyMessage(err error, context string) string {
+	friendly := classifyError(err, context)
+	if friendly.Hint == "" || friendly.Message == err.Error() {
+		return friendly.Message
+	}
+	return friendly.Message + "。建议：" + friendly.Hint + "。（原始错误：" + err.Error() + "）"
+}
+
+// writeFriendlyError writes {"error", "code", "hint", "detail"} JSON. The
+// "error" field stays a single human-readable string for frontend
+// compatibility; code/hint/detail are additive.
+func writeFriendlyError(w http.ResponseWriter, status int, err error, context string) {
+	friendly := classifyError(err, context)
+	message := friendly.Message
+	if friendly.Hint != "" && friendly.Message != err.Error() {
+		message += "。建议：" + friendly.Hint
+	}
+	body := map[string]string{"error": message, "code": friendly.Code}
+	if friendly.Hint != "" {
+		body["hint"] = friendly.Hint
+	}
+	if err.Error() != message {
+		body["detail"] = err.Error()
+	}
+	writeJSON(w, status, body)
+}
+
+// writeCodedError is writeFriendlyError for errors constructed on the spot
+// with a known code and hint.
+func writeCodedError(w http.ResponseWriter, status int, code, message, hint string) {
+	body := map[string]string{"error": message, "code": code}
+	if hint != "" {
+		body["error"] = message + "。建议：" + hint
+		body["hint"] = hint
+	}
+	writeJSON(w, status, body)
+}
+
+// forceRequested reports whether the client asked to bypass a short-TTL
+// cache via ?force=1 (also true/yes). Existing callers send nothing and
+// keep the cached behaviour.
+func forceRequested(r *http.Request) bool {
+	switch strings.ToLower(strings.TrimSpace(r.URL.Query().Get("force"))) {
+	case "1", "true", "yes":
+		return true
+	}
+	return false
+}
+
+// --- Checklist result cache ------------------------------------------------
+//
+// Building the checklist stats files, probes UDP ports and walks instance
+// config; the page polls it on open/refresh only, so a short TTL coalesces
+// multi-tab and double-click bursts. ?force=1 bypasses, and mutations in
+// setup/steamcmd invalidate explicitly. The Server struct lives in
+// server.go, so cache state is a package registry keyed by *Server (same
+// pattern as metrics.go).
+
+const checklistCacheTTL = 10 * time.Second
+
+type checklistCacheEntry struct {
+	mu      sync.Mutex
+	items   []checklistItem
+	expires time.Time
+}
+
+var checklistCaches sync.Map // *Server -> *checklistCacheEntry
+
+func (s *Server) checklistCache() *checklistCacheEntry {
+	entry, _ := checklistCaches.LoadOrStore(s, &checklistCacheEntry{})
+	return entry.(*checklistCacheEntry)
+}
+
+// invalidateChecklistCache drops the cached checklist after a mutation that
+// changes its inputs (instance setup, SteamCMD install).
+func (s *Server) invalidateChecklistCache() {
+	entry := s.checklistCache()
+	entry.mu.Lock()
+	entry.items = nil
+	entry.expires = time.Time{}
+	entry.mu.Unlock()
+}
+
+func (s *Server) checklistItemsCached(force bool) []checklistItem {
+	entry := s.checklistCache()
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if !force && entry.items != nil && time.Now().Before(entry.expires) {
+		return append([]checklistItem{}, entry.items...)
+	}
+	items := s.checklistItems()
+	entry.items = items
+	entry.expires = time.Now().Add(checklistCacheTTL)
+	return append([]checklistItem{}, items...)
+}
 
 type checklistItem struct {
 	ID     string `json:"id"`
@@ -42,8 +248,8 @@ func diskChecklistStatus(freeBytes uint64, known bool) (string, string) {
 	return "ok", detail
 }
 
-func (s *Server) checklist(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"items": s.checklistItems()})
+func (s *Server) checklist(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.checklistItemsCached(forceRequested(r))})
 }
 
 // checklistItems builds the 9 deployment checklist entries. Shared by

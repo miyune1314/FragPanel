@@ -104,7 +104,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
 }
 
 .status-card {
-  width: 440px;
+  width: min(440px, calc(100vw - 32px));
   max-width: 100%;
 }
 

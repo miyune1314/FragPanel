@@ -15,11 +15,11 @@ import {
   NSwitch,
   NTag,
   NText,
-  useDialog,
   useMessage,
 } from 'naive-ui'
 import { AddOutline, CreateOutline, TrashOutline } from '@vicons/ionicons5'
 import { roleAtLeast } from '../api/client'
+import { useUndoable } from '../utils/undo'
 import {
   CRON_PRESETS,
   SCHEDULE_ACTION_LABELS,
@@ -31,7 +31,7 @@ import {
 const props = defineProps<{ instanceId: string }>()
 
 const message = useMessage()
-const dialog = useDialog()
+const undoable = useUndoable()
 
 const schedules = ref<Schedule[]>([])
 const loading = ref(true)
@@ -157,20 +157,20 @@ async function toggleEnabled(schedule: Schedule, enabled: boolean) {
 }
 
 function onDelete(schedule: Schedule) {
-  dialog.warning({
-    title: '删除定时任务',
-    content: `确定要删除「${schedule.name}」吗？`,
-    positiveText: '删除',
-    negativeText: '取消',
-    onPositiveClick: async () => {
-      try {
-        await featuresApi.deleteSchedule(schedule.id)
-        message.success('已删除')
-        await load()
-      } catch (err) {
-        message.error(err instanceof Error ? err.message : '删除失败')
-      }
+  // Delayed delete: safe to postpone a few seconds, so offer undo instead
+  // of a confirm dialog. The row disappears now, the API call runs when
+  // the toast expires (or immediately if this panel unmounts).
+  const index = schedules.value.findIndex((item) => item.id === schedule.id)
+  schedules.value = schedules.value.filter((item) => item.id !== schedule.id)
+  undoable.schedule({
+    label: `已删除定时任务「${schedule.name}」`,
+    execute: () => featuresApi.deleteSchedule(schedule.id),
+    restore: () => {
+      const next = [...schedules.value]
+      next.splice(Math.min(index, next.length), 0, schedule)
+      schedules.value = next
     },
+    failureText: '删除失败，已恢复',
   })
 }
 

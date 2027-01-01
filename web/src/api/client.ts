@@ -184,6 +184,18 @@ export interface UpdateCheck {
 }
 
 /** GET /api/checklist/report (operator+): plain-text self-check report. */
+export interface AuditEntry {
+  time: string
+  actor: string
+  role?: string
+  ip: string
+  action: string
+  target?: string
+  detail?: string
+  status: number
+  result: string
+}
+
 export interface ChecklistReport {
   generatedAt: string
   version: string
@@ -459,14 +471,20 @@ export const api = {
   },
 
   /** Deployment checklist (viewer+). */
-  async checklist(): Promise<ChecklistItem[]> {
-    const body = await request<{ items: ChecklistItem[] }>('/api/checklist')
+  async checklist(force = false): Promise<ChecklistItem[]> {
+    const body = await request<{ items: ChecklistItem[] }>(`/api/checklist${force ? '?force=1' : ''}`)
     return body.items ?? []
   },
 
   /** Plain-text self-check report for support (operator+; viewer gets 403). */
   checklistReport(): Promise<ChecklistReport> {
     return request<ChecklistReport>('/api/checklist/report')
+  },
+
+  /** Operation audit log (admin only), newest first. */
+  async audit(limit = 50): Promise<AuditEntry[]> {
+    const body = await request<{ entries: AuditEntry[] }>(`/api/audit?limit=${limit}`)
+    return body.entries ?? []
   },
 
   /** Latest-release check; failures come back in `error`, not as a throw. */

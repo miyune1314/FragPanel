@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   NAlert,
@@ -26,24 +26,28 @@ import {
 import { api, type Instance } from '../api/client'
 import StatusTag from '../components/StatusTag.vue'
 import InstanceActions from '../components/InstanceActions.vue'
-import InstanceFormModal from '../components/InstanceFormModal.vue'
 import LogPanel from '../components/LogPanel.vue'
-import RconPanel from '../components/RconPanel.vue'
-import CommandAssistant from '../components/CommandAssistant.vue'
-import FilesPanel from '../components/FilesPanel.vue'
-import PluginsPanel from '../components/PluginsPanel.vue'
-import SetupModal from '../components/SetupModal.vue'
-import SchedulePanel from '../components/SchedulePanel.vue'
-import WorkshopPanel from '../components/WorkshopPanel.vue'
-import MarketplacePanel from '../components/MarketplacePanel.vue'
-import SharePanel from '../components/SharePanel.vue'
-import CloneBackupPanel from '../components/CloneBackupPanel.vue'
-import PlayersTab from '../components/PlayersTab.vue'
-import PresetsTab from '../components/PresetsTab.vue'
-import RefereeTab from '../components/RefereeTab.vue'
-import DemosTab from '../components/DemosTab.vue'
-import MetricsTab from '../components/MetricsTab.vue'
 import AutoRestartSection from '../components/AutoRestartSection.vue'
+
+// Tab panels and modals are async chunks: opening an instance only pays for
+// the header, basic info and the log tab; each other tab loads on first open
+// (Naive tab panes mount lazily with the default display-directive).
+const InstanceFormModal = defineAsyncComponent(() => import('../components/InstanceFormModal.vue'))
+const RconPanel = defineAsyncComponent(() => import('../components/RconPanel.vue'))
+const CommandAssistant = defineAsyncComponent(() => import('../components/CommandAssistant.vue'))
+const FilesPanel = defineAsyncComponent(() => import('../components/FilesPanel.vue'))
+const PluginsPanel = defineAsyncComponent(() => import('../components/PluginsPanel.vue'))
+const SetupModal = defineAsyncComponent(() => import('../components/SetupModal.vue'))
+const SchedulePanel = defineAsyncComponent(() => import('../components/SchedulePanel.vue'))
+const WorkshopPanel = defineAsyncComponent(() => import('../components/WorkshopPanel.vue'))
+const MarketplacePanel = defineAsyncComponent(() => import('../components/MarketplacePanel.vue'))
+const SharePanel = defineAsyncComponent(() => import('../components/SharePanel.vue'))
+const CloneBackupPanel = defineAsyncComponent(() => import('../components/CloneBackupPanel.vue'))
+const PlayersTab = defineAsyncComponent(() => import('../components/PlayersTab.vue'))
+const PresetsTab = defineAsyncComponent(() => import('../components/PresetsTab.vue'))
+const RefereeTab = defineAsyncComponent(() => import('../components/RefereeTab.vue'))
+const DemosTab = defineAsyncComponent(() => import('../components/DemosTab.vue'))
+const MetricsTab = defineAsyncComponent(() => import('../components/MetricsTab.vue'))
 
 const props = defineProps<{ id: string }>()
 
@@ -59,6 +63,12 @@ const showEdit = ref(false)
 const showSetup = ref(false)
 const activeTab = ref('logs')
 let timer: number | undefined
+const narrowQuery = window.matchMedia('(max-width: 720px)')
+const isNarrow = ref(narrowQuery.matches)
+const onNarrowChange = (event: MediaQueryListEvent) => {
+  isNarrow.value = event.matches
+}
+narrowQuery.addEventListener('change', onNarrowChange)
 
 const playersText = computed(() => {
   const inst = instance.value
@@ -151,7 +161,10 @@ onMounted(() => {
   timer = window.setInterval(() => void refreshStatus(true), 10000)
 })
 
-onBeforeUnmount(() => window.clearInterval(timer))
+onBeforeUnmount(() => {
+  window.clearInterval(timer)
+  narrowQuery.removeEventListener('change', onNarrowChange)
+})
 </script>
 
 <template>
@@ -218,7 +231,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
               刷新玩家状态
             </n-button>
           </template>
-          <n-descriptions :column="3" label-placement="left" responsive="screen">
+          <n-descriptions :column="isNarrow ? 1 : 3" label-placement="left">
             <n-descriptions-item label="安装目录">
               <span class="mono">{{ instance.dir }}</span>
             </n-descriptions-item>
@@ -249,7 +262,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
             <n-descriptions-item label="可执行文件">
               <span class="mono">{{ instance.executable || '自动探测' }}</span>
             </n-descriptions-item>
-            <n-descriptions-item label="启动参数" :span="2">
+            <n-descriptions-item label="启动参数" :span="isNarrow ? 1 : 2">
               <span v-if="instance.args.length" class="mono args">
                 {{ instance.args.join(' ') }}
               </span>
@@ -364,6 +377,13 @@ onBeforeUnmount(() => window.clearInterval(timer))
   margin: 0;
   font-size: 22px;
   font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 560px) {
+  .detail-title {
+    font-size: 18px;
+  }
 }
 
 .args {

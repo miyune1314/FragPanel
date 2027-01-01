@@ -107,7 +107,7 @@ async function onSubmit() {
 }
 
 .login-card {
-  width: 360px;
+  width: min(360px, calc(100vw - 32px));
   max-width: 100%;
 }
 

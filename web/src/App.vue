@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import {
   NButton,
@@ -11,18 +11,20 @@ import {
   NLayoutContent,
   NLayoutHeader,
   NMessageProvider,
+  NModal,
   NSpace,
   NText,
-  darkTheme,
   dateZhCN,
-  useOsTheme,
   zhCN,
 } from 'naive-ui'
 import {
   ClipboardOutline,
+  ContrastOutline,
   LogOutOutline,
+  MoonOutline,
   PeopleOutline,
   SettingsOutline,
+  SunnyOutline,
 } from '@vicons/ionicons5'
 import {
   ROLE_LABELS,
@@ -33,9 +35,23 @@ import {
   type SystemInfo,
 } from './api/client'
 import UpdateBanner from './components/UpdateBanner.vue'
+import {
+  THEME_PREFERENCE_LABELS,
+  cycleThemePreference,
+  themePreference,
+  usePanelTheme,
+} from './utils/theme'
 
-const osTheme = useOsTheme()
-const theme = computed(() => (osTheme.value === 'dark' ? darkTheme : null))
+// 'auto' follows the OS; the header button cycles auto -> dark -> light and
+// the choice persists in localStorage (see utils/theme.ts).
+const { theme, isDark } = usePanelTheme()
+const themeIcon = computed(() =>
+  themePreference.value === 'auto'
+    ? ContrastOutline
+    : isDark.value
+      ? MoonOutline
+      : SunnyOutline,
+)
 
 // Align Naive UI's built-in transitions (modal/dialog/message/tabs/switch)
 // with the panel motion system in style.css.
@@ -89,6 +105,83 @@ watch(
 
 onBeforeUnmount(() => window.clearInterval(systemTimer))
 
+// --- Keyboard shortcuts -------------------------------------------------
+// `/` focus search, `g` then i/c/u/s navigate, `?` help, Esc closes help.
+// Never fires while typing in an input/textarea/select/contentEditable.
+const showShortcuts = ref(false)
+const navigating = ref(false)
+let pendingG = 0
+const GO_TARGETS: Record<string, string> = {
+  i: '/',
+  c: '/checklist',
+  u: '/users',
+  s: '/settings',
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  return (
+    target.tagName === 'INPUT' ||
+    target.tagName === 'TEXTAREA' ||
+    target.tagName === 'SELECT' ||
+    target.isContentEditable
+  )
+}
+
+async function focusSearch() {
+  const find = () =>
+    document.querySelector<HTMLInputElement>('[data-fp-search] input, input[data-fp-search]')
+  let input = find()
+  if (!input && route.name !== 'instances') {
+    await router.push('/')
+    await nextTick()
+    input = find()
+  }
+  input?.focus()
+  input?.select()
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.metaKey || event.ctrlKey || event.altKey) return
+  if (event.key === 'Escape') {
+    if (showShortcuts.value) showShortcuts.value = false
+    return
+  }
+  if (isTypingTarget(event.target) || !showChrome.value) return
+  if (event.key === '/') {
+    event.preventDefault()
+    void focusSearch()
+  } else if (event.key === '?') {
+    event.preventDefault()
+    showShortcuts.value = true
+  } else if (event.key === 'g') {
+    pendingG = Date.now()
+  } else if (pendingG && Date.now() - pendingG < 800 && GO_TARGETS[event.key]) {
+    pendingG = 0
+    void router.push(GO_TARGETS[event.key])
+  } else {
+    pendingG = 0
+  }
+}
+
+// Thin progress bar while a lazy route chunk loads.
+const removeBeforeGuard = router.beforeEach(() => {
+  navigating.value = true
+})
+const removeAfterGuard = router.afterEach(() => {
+  navigating.value = false
+})
+router.onError(() => {
+  navigating.value = false
+})
+
+onMounted(() => window.addEventListener('keydown', onKeydown))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  removeBeforeGuard()
+  removeAfterGuard()
+})
+
 async function onLogout() {
   await api.logout()
   await router.push({ name: 'login' })
@@ -106,6 +199,7 @@ async function onLogout() {
     <n-message-provider>
       <n-dialog-provider>
         <n-layout style="height: 100%">
+          <div v-if="navigating" class="route-progress" aria-hidden="true" />
           <n-layout-header v-if="showChrome" bordered class="app-header">
             <span class="brand-wrap">
               <router-link to="/" class="brand">{{ panelState.name }}</router-link>
@@ -126,7 +220,7 @@ async function onLogout() {
                 <template #icon>
                   <n-icon><clipboard-outline /></n-icon>
                 </template>
-                部署检查
+                <span class="nav-label">部署检查</span>
               </n-button>
               <n-button
                 v-if="roleAtLeast('admin')"
@@ -138,7 +232,7 @@ async function onLogout() {
                 <template #icon>
                   <n-icon><people-outline /></n-icon>
                 </template>
-                用户
+                <span class="nav-label">用户</span>
               </n-button>
               <n-button
                 size="small"
@@ -149,7 +243,7 @@ async function onLogout() {
                 <template #icon>
                   <n-icon><settings-outline /></n-icon>
                 </template>
-                设置
+                <span class="nav-label">设置</span>
               </n-button>
               <n-text v-if="authState.username" depth="3" class="system-info">
                 {{ authState.username
@@ -157,21 +251,29 @@ async function onLogout() {
                   · {{ ROLE_LABELS[authState.role] }}</template
                 >
               </n-text>
+              <n-button
+                size="small"
+                quaternary
+                :title="`主题：${THEME_PREFERENCE_LABELS[themePreference]}（点击切换）`"
+                @click="cycleThemePreference"
+              >
+                <template #icon>
+                  <n-icon><component :is="themeIcon" /></n-icon>
+                </template>
+                <span class="nav-label">{{ THEME_PREFERENCE_LABELS[themePreference] }}</span>
+              </n-button>
               <n-button size="small" quaternary @click="onLogout">
                 <template #icon>
                   <n-icon><log-out-outline /></n-icon>
                 </template>
-                退出登录
+                <span class="nav-label">退出登录</span>
               </n-button>
             </n-space>
           </n-layout-header>
           <n-layout-content
             class="app-content"
-            :content-style="
-              showChrome
-                ? 'max-width: 1200px; margin: 0 auto; padding: 24px 20px 48px;'
-                : 'height: 100%;'
-            "
+            :content-style="showChrome ? undefined : 'height: 100%;'"
+            :content-class="showChrome ? 'app-content-inner' : undefined"
           >
             <update-banner v-if="showChrome" />
             <router-view v-slot="{ Component, route: viewRoute }">
@@ -180,6 +282,27 @@ async function onLogout() {
               </transition>
             </router-view>
           </n-layout-content>
+          <n-modal
+            v-model:show="showShortcuts"
+            preset="card"
+            title="键盘快捷键"
+            style="width: 420px; max-width: calc(100vw - 32px)"
+          >
+            <table class="shortcut-table">
+              <tbody>
+                <tr><td><kbd>/</kbd></td><td>聚焦实例搜索</td></tr>
+                <tr><td><kbd>g</kbd> <kbd>i</kbd></td><td>实例列表</td></tr>
+                <tr><td><kbd>g</kbd> <kbd>c</kbd></td><td>部署检查</td></tr>
+                <tr><td><kbd>g</kbd> <kbd>u</kbd></td><td>用户（管理员）</td></tr>
+                <tr><td><kbd>g</kbd> <kbd>s</kbd></td><td>设置</td></tr>
+                <tr><td><kbd>?</kbd></td><td>打开本帮助</td></tr>
+                <tr><td><kbd>Esc</kbd></td><td>关闭弹窗</td></tr>
+              </tbody>
+            </table>
+            <n-text depth="3" style="font-size: 12.5px">
+              在输入框中打字时快捷键不会触发。
+            </n-text>
+          </n-modal>
         </n-layout>
       </n-dialog-provider>
     </n-message-provider>
@@ -234,5 +357,61 @@ async function onLogout() {
   .system-info {
     display: none;
   }
+}
+
+/* Narrow screens: icon-only nav, brand truncates instead of pushing out. */
+@media (max-width: 720px) {
+  .app-header {
+    padding: 0 10px;
+  }
+  .nav-label {
+    display: none;
+  }
+  .brand {
+    max-width: 34vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .brand-version {
+    display: none;
+  }
+}
+
+.route-progress {
+  position: fixed;
+  inset: 0 0 auto 0;
+  height: 2px;
+  z-index: 3000;
+  background: #18a058;
+  transform-origin: left;
+  animation: fp-route-progress 1.2s var(--fp-ease-out) infinite;
+}
+@keyframes fp-route-progress {
+  0% { transform: scaleX(0); opacity: 1; }
+  70% { transform: scaleX(0.85); opacity: 1; }
+  100% { transform: scaleX(1); opacity: 0.4; }
+}
+
+.shortcut-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-bottom: 12px;
+  font-size: 13.5px;
+}
+.shortcut-table td {
+  padding: 6px 4px;
+}
+.shortcut-table td:first-child {
+  width: 110px;
+  white-space: nowrap;
+}
+.shortcut-table kbd {
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 12px;
+  padding: 1px 6px;
+  border: 1px solid rgba(128, 128, 128, 0.4);
+  border-bottom-width: 2px;
+  border-radius: 4px;
 }
 </style>
