@@ -8,6 +8,7 @@ export type ConsoleLevel =
   | 'success'
   | 'chat'
   | 'system'
+  | 'noise'
   | 'plain'
 
 // CSI sequences, OSC sequences (BEL- or ST-terminated), two-byte escapes
@@ -27,17 +28,50 @@ const ERROR_RE =
 const WARN_RE = /\b(warn(?:ing)?|deprecated|retry(?:ing)?|slow|lag|spike)\b|警告|重试/i
 // Key events worth spotting while scrolling: install finished, server up.
 const SUCCESS_RE =
-  /\bsuccess(?:!|fully)?\b|fully installed|已完成|安装完成|启动成功|更新完成/i
+  /\bsuccess(?:!|ful|fully)?\b|fully installed|已完成|安装完成|启动成功|更新完成/i
 // CS2 server log chat lines look like: "Name<12><STEAM_1:0:123><CT>" say "hi"
 // or: [ALL] Name: hi / (Counter-Terrorist) Name: hi
 const CHAT_RE =
   /"\s*say(_team)?\s*"|^\s*\[(ALL|CT|T|SPEC|TEAM)\]|^\s*\((Counter-Terrorist|Terrorist|Spectator|Dead)\)/i
 const SYSTEM_RE =
   /\b(server (?:is|started|stopped)|connection accepted|client connected|client disconnected|map (?:loaded|change)|round (?:start|end)|match (?:start|end)|steamcmd|downloading|installing|update(?:d)?)\b|已启动|已停止|连接|回合/i
+// Known-harmless CS2 / SteamCMD startup noise. A stock dedicated server
+// prints all of these on every boot (missing optional gamemode cfg, cvars
+// removed in CS2 still present in shipped cfgs, renderdoc/locale/dxlevel
+// probes on a headless box, Steam interface touched before init). Painting
+// them red buries the real failures, so they render muted grey instead.
+// Keep patterns narrow: FATAL ERROR / failed-to-load-module lines must
+// stay error, so nothing here may match a generic "failed" or "dlopen".
+const NOISE_RES: RegExp[] = [
+  // exec: couldn't exec '{*}cfg/gamemode_competitive_server.cfg', ...
+  /couldn't exec\b.*\bgamemode_\w+_server\.cfg\b/i,
+  // Unknown command 'mp_weapons_glow_on_ground'! (legacy cvars in cfgs)
+  /^\s*unknown command\b/i,
+  // [S_API FAIL] Tried to access Steam interface SteamUtils010 before
+  // SteamAPI_Init succeeded. (server still logs on to Steam right after)
+  /\[S_API FAIL\].*before SteamAPI_Init/i,
+  // dlopen failed / failed to dlopen ... librenderdoc.so, got (nil)
+  /\blibrenderdoc\.so\b/i,
+  // WARNING: setlocale('en_US.UTF-8') failed, using locale: 'C'. ...
+  /\bsetlocale\(.*\) failed\b/i,
+  /^\s*USRLOCAL path not found!?\s*$/i,
+  // Trying to set dxlevel (111) which is higher than the card can support
+  /\btrying to set dxlevel\b/i,
+  // GameTypes: could not find matching game mode value of "" ...
+  /\bcould not find matching game mode value\b/i,
+  // Entry player was not found in surfaceproperties_footsteps.txt
+  /\bwas not found in surfaceproperties_\w+\.txt\b/i,
+  // Steam Universe is invalid ... / ResetBreakpadAppId: Universe is 0 ...
+  /\bsteam universe is invalid\b|^\s*ResetBreakpadAppId:/i,
+  // Looks like steam didn't shutdown cleanly, scheduling immediate update
+  /\bsteam didn't shutdown cleanly\b/i,
+  // CCompatManager::UpdateInvalidPlatformTracking: ignoring k_nAppIdAll
+  /\bUpdateInvalidPlatformTracking\b/i,
+]
 
 export function classifyLine(line: string): ConsoleLevel {
   if (CHAT_RE.test(line)) return 'chat'
-  // "WARNING: setlocale(...) failed" is a warning, not an error.
+  if (NOISE_RES.some((re) => re.test(line))) return 'noise'
   if (/^\s*warn(?:ing)?\b/i.test(line)) return 'warn'
   if (ERROR_RE.test(line)) return 'error'
   if (SUCCESS_RE.test(line)) return 'success'

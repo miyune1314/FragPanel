@@ -567,6 +567,10 @@ onBeforeUnmount(() => {
 .log-line.lvl-system {
   color: #8ab4f8;
 }
+.log-line.lvl-noise {
+  /* Known-harmless CS2 startup noise: muted so real errors stand out. */
+  color: #767e8a;
+}
 
 .log-hit {
   background: #f0a020;

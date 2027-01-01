@@ -266,6 +266,10 @@ function onKeydown(event: KeyboardEvent) {
 .rcon-line.lvl-system {
   color: #8ab4f8;
 }
+.rcon-line.lvl-noise {
+  /* Known-harmless CS2 startup noise: muted so real errors stand out. */
+  color: #767e8a;
+}
 
 @media (max-width: 720px) {
   .rcon-view {
