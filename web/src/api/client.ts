@@ -169,6 +169,27 @@ export interface ChecklistItem {
   status: ChecklistStatus
   detail: string
   hint?: string
+  /** Shell commands that fix this item, shown copyable when present. */
+  fixCommands?: string[]
+}
+
+/** GET /api/update/check; `error` set means the check itself failed. */
+export interface UpdateCheck {
+  current: string
+  latest: string
+  updateAvailable: boolean
+  releaseUrl: string
+  checkedAt: string
+  error?: string
+}
+
+/** GET /api/checklist/report (operator+): plain-text self-check report. */
+export interface ChecklistReport {
+  generatedAt: string
+  version: string
+  os: string
+  arch: string
+  text: string
 }
 
 export type Role = 'admin' | 'operator' | 'viewer'
@@ -441,6 +462,16 @@ export const api = {
   async checklist(): Promise<ChecklistItem[]> {
     const body = await request<{ items: ChecklistItem[] }>('/api/checklist')
     return body.items ?? []
+  },
+
+  /** Plain-text self-check report for support (operator+; viewer gets 403). */
+  checklistReport(): Promise<ChecklistReport> {
+    return request<ChecklistReport>('/api/checklist/report')
+  },
+
+  /** Latest-release check; failures come back in `error`, not as a throw. */
+  checkUpdate(): Promise<UpdateCheck> {
+    return request<UpdateCheck>('/api/update/check')
   },
 
   async listFiles(id: string): Promise<ConfigFile[]> {

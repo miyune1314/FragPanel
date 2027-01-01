@@ -14,11 +14,13 @@
 
 ## 1. 一键安装
 
-- [ ] 运行：`curl -fsSL https://raw.githubusercontent.com/zakonet/FragPanel/main/install.sh | sudo sh`
+- [ ] 运行：`curl -fsSL https://raw.githubusercontent.com/zakonet/FragPanel/main/install.sh | sudo sh`（想顺带自动建首个实例就加 `FRAGPANEL_CREATE_INSTANCE=1`；有域名想配 HTTPS 再加 `FRAGPANEL_HTTPS=1 FRAGPANEL_DOMAIN=<域名>`，并确认安全组放行 80/443）
 - [ ] 输出里 32 位运行库一步成功（或明确知道失败原因，准备手动装）。
 - [ ] 输出末尾打印了访问地址、用户名 `admin` 和初始密码——**把初始密码存好**，它只在这时完整显示一次（也写在 `/etc/fragpanel/fragpanel.env`）。
 - [ ] 健康检查通过：脚本提示面板已就绪；手动验一次 `curl http://127.0.0.1:8080/healthz` 返回含 `"status":"ok"` 的 JSON。
 - [ ] `systemctl status fragpanel` 显示 `active (running)`，且已 `enabled`（开机自启）。
+- [ ] 若带了自动建实例：输出显示实例 `match-1` 已创建并打印了 RCON 密码——把 RCON 密码存好；失败则按输出原因处理或改走第 4 步手动建，不影响面板。
+- [ ] 若带了 HTTPS：`https://<域名>` 能打开面板（首次等几秒签证书）；打不开看 `journalctl -u caddy -n 100 --no-pager`，对照 [faq.md](faq.md#https-证书签不下来--域名打不开)。
 
 ## 2. 首次登录
 
@@ -34,7 +36,7 @@
 
 ## 4. 创建实例
 
-- [ ] 用快速创建向导建实例：目录建在 `/var/lib/fragpanel/` 下（如 `/var/lib/fragpanel/match-1`），游戏端口 27015，填 RCON 密码和 GSLT。
+- [ ] 建实例：安装时自动建好的话确认实例 `match-1`（目录 `/var/lib/fragpanel/instances/match-1`，端口 27015）在列表里并补上 GSLT；没有就用快速创建向导建，目录建在 `/var/lib/fragpanel/` 下，游戏端口 27015，填 RCON 密码和 GSLT。
 - [ ] 创建后检查清单页的实例、GSLT、RCON、游戏端口项变为正常。
 - [ ] 在文件页确认 `game/csgo/cfg/server.cfg` 已生成，里面 `rcon_password` 和向导里填的一致。
 
@@ -70,8 +72,9 @@
 - [ ] 重启面板后实例状态正确（面板重启会带停子进程，实例需要手动再启动——确认启动后一切正常）。
 - [ ] 条件允许时整机重启一次：面板开机自启（`systemctl is-enabled fragpanel` 为 `enabled`），登录后手动启动实例能正常进服。
 - [ ] 备份一次数据目录：`sudo tar -czf fragpanel-backup.tar.gz -C /var/lib fragpanel`，并记下备份位置。
+- [ ] 演练一次升级/回滚：`curl -fsSL https://raw.githubusercontent.com/zakonet/FragPanel/main/deploy/upgrade.sh | sudo sh` 升级（或同版本重跑），确认输出显示备份已生成、健康检查通过；再 `--list-backups` 能看到 `fragpanel.bak-<版本>`。有新版本时顺带验证 `--rollback` 能退回去。
 
 ## 10. 收尾
 
-- [ ] 防火墙只放行需要的端口：面板 8080/tcp、每个实例游戏端口的 UDP（TCP 按是否要外部 RCON 决定）。
+- [ ] 防火墙只放行需要的端口：面板 8080/tcp、每个实例游戏端口的 UDP（TCP 按是否要外部 RCON 决定）；配了 HTTPS 的话公网留 80/443，8080 可只对本机开放。
 - [ ] 初始密码已改、备份已做、GSLT 已填，这三样都确认过再对外开服。

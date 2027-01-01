@@ -17,7 +17,15 @@ through the environment, for example
 `FRAGPANEL_VERSION=vX.Y.Z` chooses a release, `FRAGPANEL_PORT` changes the
 panel port (default `8080`), and `FRAGPANEL_OPEN_FIREWALL=1` adds detected
 firewall rules automatically (by default the installer only prints the ports
-to open).
+to open). `FRAGPANEL_CREATE_INSTANCE=1` also creates a first instance
+(`match-1` on port 27015, generated RCON password printed) once the panel is
+healthy; it is skipped by default in non-interactive runs and can be forced
+off with `FRAGPANEL_SKIP_INSTANCE=1`. `FRAGPANEL_HTTPS=1` together with
+`FRAGPANEL_DOMAIN=panel.example.com` installs/configures Caddy as an HTTPS
+reverse proxy with automatic Let's Encrypt certificates, writing only a
+separate `/etc/caddy/conf.d/fragpanel.caddy` fragment (existing Caddy sites
+are left untouched; conflicts just print the snippet to add manually).
+Run `sh install.sh --help` for the full list.
 
 ## Features
 
@@ -106,6 +114,23 @@ sha256sum -c checksums.txt
 ```
 
 Extract the archive for your operating system and architecture, then start `fragpanel` (or `fragpanel.exe` on Windows). Set `FRAGPANEL_ADDR`, `FRAGPANEL_PASSWORD`, and `FRAGPANEL_DATA` as needed. If `FRAGPANEL_PASSWORD` is unset, FragPanel generates the initial admin password and prints it once at startup.
+
+### Upgrade and rollback
+
+```sh
+# upgrade to the latest release (or pass --version vX.Y.Z)
+curl -fsSL https://raw.githubusercontent.com/zakonet/FragPanel/main/deploy/upgrade.sh | sudo sh
+
+# roll back to the newest backup
+curl -fsSL https://raw.githubusercontent.com/zakonet/FragPanel/main/deploy/upgrade.sh | sudo sh -s -- --rollback
+```
+
+The upgrade script downloads the release, verifies `checksums.txt`, backs
+up the current binary as `fragpanel.bak-<old-version>` next to it (newest 3
+kept), swaps it in, restarts the service and polls `/healthz`; if the health
+check fails it automatically restores and restarts the old binary. Data and
+the password file are never touched. `--list-backups` shows available
+backups. See [docs/deployment.md](docs/deployment.md) for details.
 
 ### Docker
 

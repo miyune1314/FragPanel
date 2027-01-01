@@ -22,7 +22,10 @@ import (
 	"github.com/zakonet/FragPanel/internal/webui"
 )
 
-const version = "0.1.0"
+// version is injected at release build time via
+// -ldflags "-X github.com/zakonet/FragPanel/internal/server.version=<x.y.z>".
+// Local/dev builds keep "dev".
+var version = "dev"
 
 type session struct {
 	username string
@@ -134,6 +137,8 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/me", s.requireRole(store.RoleViewer, s.me))
 	api.HandleFunc("GET /api/system", s.requireRole(store.RoleViewer, s.system))
 	api.HandleFunc("GET /api/checklist", s.requireRole(store.RoleViewer, s.checklist))
+	api.HandleFunc("GET /api/checklist/report", s.requireRole(store.RoleOperator, s.checklistReport))
+	api.HandleFunc("GET /api/update/check", s.requireRole(store.RoleViewer, s.updateCheck))
 	api.HandleFunc("GET /api/settings", s.requireRole(store.RoleAdmin, s.getSettings))
 	api.HandleFunc("PUT /api/settings", s.requireRole(store.RoleAdmin, s.putSettings))
 	api.HandleFunc("POST /api/settings/password", s.requireRole(store.RoleViewer, s.changePassword))

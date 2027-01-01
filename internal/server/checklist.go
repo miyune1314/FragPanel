@@ -21,6 +21,10 @@ type checklistItem struct {
 	Status string `json:"status"`
 	Detail string `json:"detail"`
 	Hint   string `json:"hint"`
+	// FixCommands holds copy-pasteable repair commands for warn/fail
+	// items. Lines starting with "#" are explanations, not commands.
+	// Omitted entirely for ok items.
+	FixCommands []string `json:"fixCommands,omitempty"`
 }
 
 func diskChecklistStatus(freeBytes uint64, known bool) (string, string) {
@@ -39,6 +43,12 @@ func diskChecklistStatus(freeBytes uint64, known bool) (string, string) {
 }
 
 func (s *Server) checklist(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.checklistItems()})
+}
+
+// checklistItems builds the 9 deployment checklist entries. Shared by
+// the checklist endpoint and the self-check report so both always agree.
+func (s *Server) checklistItems() []checklistItem {
 	items := s.manager.List()
 	result := make([]checklistItem, 0, 9)
 	archDetail := runtime.GOOS + "/" + runtime.GOARCH
@@ -46,10 +56,14 @@ func (s *Server) checklist(w http.ResponseWriter, _ *http.Request) {
 	if (runtime.GOOS == "linux" || runtime.GOOS == "windows") && runtime.GOARCH == "amd64" {
 		archStatus = "ok"
 	}
-	result = append(result, checklistItem{
+	archItem := checklistItem{
 		ID: "os_arch", Label: "操作系统与架构", Status: archStatus,
 		Detail: archDetail, Hint: statusHint(archStatus, "CS2 专用服务器需要 x86_64（amd64）环境。"),
-	})
+	}
+	if archStatus != "ok" {
+		archItem.FixCommands = []string{"# CS2 专用服务器需要 linux/amd64 或 windows/amd64 环境，当前架构无法运行，请更换主机"}
+	}
+	result = append(result, archItem)
 
 	libsStatus, libsDetail, libsHint := "warn", "32 位运行库检测仅适用于 Linux/amd64。", "此平台不适用 Linux/amd64 的 SteamCMD 32 位加载器检测。"
 	if runtime.GOOS == "linux" && runtime.GOARCH == "amd64" {
@@ -59,7 +73,15 @@ func (s *Server) checklist(w http.ResponseWriter, _ *http.Request) {
 			libsStatus, libsDetail, libsHint = "ok", "已检测到 SteamCMD 所需的 32 位动态加载器。", ""
 		}
 	}
-	result = append(result, checklistItem{ID: "libs32", Label: "32 位运行库", Status: libsStatus, Detail: libsDetail, Hint: libsHint})
+	libsItem := checklistItem{ID: "libs32", Label: "32 位运行库", Status: libsStatus, Detail: libsDetail, Hint: libsHint}
+	if libsStatus == "fail" {
+		libsItem.FixCommands = []string{
+			"sudo apt update && sudo apt install -y lib32gcc-s1 lib32stdc++6",
+			"sudo dnf install -y glibc.i686 libstdc++.i686",
+			"# Arch: 先在 /etc/pacman.conf 启用 multilib，再执行 sudo pacman -Sy lib32-gcc-libs",
+		}
+	}
+	result = append(result, libsItem)
 
 	steam := s.steamStatus()
 	steamPath := steam.Path
@@ -83,7 +105,14 @@ func (s *Server) checklist(w http.ResponseWriter, _ *http.Request) {
 	if steamPath != "" {
 		steamStatus, steamDetail, steamHint = "ok", "已安装："+steamPath, ""
 	}
-	result = append(result, checklistItem{ID: "steamcmd", Label: "SteamCMD", Status: steamStatus, Detail: steamDetail, Hint: steamHint})
+	steamItem := checklistItem{ID: "steamcmd", Label: "SteamCMD", Status: steamStatus, Detail: steamDetail, Hint: steamHint}
+	if steamStatus != "ok" {
+		steamItem.FixCommands = []string{
+			"# 推荐：在面板的 SteamCMD 页面一键安装",
+			"# 或手动安装 SteamCMD 后，在实例配置中填写其路径（Debian/Ubuntu 需先启用 non-free 源再 apt install steamcmd）",
+		}
+	}
+	result = append(result, steamItem)
 
 	free, known := syscheck.FreeBytes(s.dataDir)
 	diskStatus, diskDetail := diskChecklistStatus(free, known)
@@ -94,13 +123,25 @@ func (s *Server) checklist(w http.ResponseWriter, _ *http.Request) {
 	} else if diskStatus != "ok" {
 		diskHint = "请清理磁盘或为数据目录扩容。"
 	}
-	result = append(result, checklistItem{ID: "disk", Label: "磁盘空间", Status: diskStatus, Detail: diskDetail, Hint: diskHint})
+	diskItem := checklistItem{ID: "disk", Label: "磁盘空间", Status: diskStatus, Detail: diskDetail, Hint: diskHint}
+	if diskStatus != "ok" {
+		diskItem.FixCommands = []string{
+			"df -h",
+			"du -sh " + s.dataDir + "/* 2>/dev/null | sort -h | tail",
+			"# 清理无用文件或为数据目录所在文件系统扩容，CS2 服务器建议预留至少 80 GB",
+		}
+	}
+	result = append(result, diskItem)
 
 	instanceStatus, instanceDetail, instanceHint := "warn", "尚未创建服务器实例。", "使用快速创建向导建立第一个实例。"
 	if len(items) > 0 {
 		instanceStatus, instanceDetail, instanceHint = "ok", fmt.Sprintf("已配置 %d 个实例。", len(items)), ""
 	}
-	result = append(result, checklistItem{ID: "instances", Label: "服务器实例", Status: instanceStatus, Detail: instanceDetail, Hint: instanceHint})
+	instanceItem := checklistItem{ID: "instances", Label: "服务器实例", Status: instanceStatus, Detail: instanceDetail, Hint: instanceHint}
+	if instanceStatus != "ok" {
+		instanceItem.FixCommands = []string{"# 使用面板的快速创建向导建立第一个实例"}
+	}
+	result = append(result, instanceItem)
 
 	gsltSet, rconSet := false, false
 	for _, item := range items {
@@ -111,20 +152,21 @@ func (s *Server) checklist(w http.ResponseWriter, _ *http.Request) {
 	if gsltSet {
 		gsltStatus, gsltDetail, gsltHint = "ok", "至少一个实例已配置 GSLT。", ""
 	}
-	result = append(result, checklistItem{ID: "gslt", Label: "游戏服务器登录令牌", Status: gsltStatus, Detail: gsltDetail, Hint: gsltHint})
+	gsltItem := checklistItem{ID: "gslt", Label: "游戏服务器登录令牌", Status: gsltStatus, Detail: gsltDetail, Hint: gsltHint}
+	if gsltStatus != "ok" {
+		gsltItem.FixCommands = []string{"# 前往 https://steamcommunity.com/dev/managegameservers 申请 App ID 730 的 GSLT 后填入实例配置"}
+	}
+	result = append(result, gsltItem)
 
 	rconStatus, rconDetail, rconHint := "warn", "没有实例配置 RCON 密码。", "在实例配置或快速创建向导中设置 RCON 密码，否则面板无法发送命令。"
 	if rconSet {
 		rconStatus, rconDetail, rconHint = "ok", "至少一个实例已配置 RCON 密码。", ""
 	}
-	result = append(result, checklistItem{ID: "rcon", Label: "RCON 密码", Status: rconStatus, Detail: rconDetail, Hint: rconHint})
-
-	portStatus, portDetail := checkInstancePorts(items)
-	portHint := "请确保每个实例使用独立的游戏端口；运行中的实例应由 CS2 服务端监听对应端口。"
-	if portStatus == "ok" {
-		portHint = ""
+	rconItem := checklistItem{ID: "rcon", Label: "RCON 密码", Status: rconStatus, Detail: rconDetail, Hint: rconHint}
+	if rconStatus != "ok" {
+		rconItem.FixCommands = []string{"# 在实例配置或快速创建向导中设置 RCON 密码"}
 	}
-	result = append(result, checklistItem{ID: "ports", Label: "游戏端口", Status: portStatus, Detail: portDetail, Hint: portHint})
+	result = append(result, rconItem)
 
 	seenPorts := make(map[int]bool, len(items))
 	ports := make([]int, 0, len(items))
@@ -135,6 +177,27 @@ func (s *Server) checklist(w http.ResponseWriter, _ *http.Request) {
 		}
 	}
 	sort.Ints(ports)
+
+	portStatus, portDetail := checkInstancePorts(items)
+	portHint := "请确保每个实例使用独立的游戏端口；运行中的实例应由 CS2 服务端监听对应端口。"
+	if portStatus == "ok" {
+		portHint = ""
+	}
+	portsItem := checklistItem{ID: "ports", Label: "游戏端口", Status: portStatus, Detail: portDetail, Hint: portHint}
+	if portStatus != "ok" {
+		checkPorts := ports
+		if len(checkPorts) == 0 {
+			checkPorts = []int{27015}
+		}
+		for _, port := range checkPorts {
+			portsItem.FixCommands = append(portsItem.FixCommands,
+				"sudo ss -ltnup | grep :"+strconv.Itoa(port))
+		}
+		portsItem.FixCommands = append(portsItem.FixCommands,
+			"# 端口被占用时：停掉占用程序，或在实例配置中换一个游戏端口",
+			"# 面板端口冲突时：修改环境变量 FRAGPANEL_PORT 后重启面板服务")
+	}
+	result = append(result, portsItem)
 	portText := "27015"
 	if len(ports) > 0 {
 		values := make([]string, 0, len(ports))
@@ -144,9 +207,27 @@ func (s *Server) checklist(w http.ResponseWriter, _ *http.Request) {
 		portText = strings.Join(values, ", ")
 	}
 	firewallHint := "请手动确认已开放 " + panelPort() + "/tcp（面板）以及实例游戏端口 " + portText + " 的 UDP 和 TCP。面板无法自动检测云厂商安全组或本机防火墙。"
-	result = append(result, checklistItem{ID: "firewall", Label: "防火墙与安全组", Status: "warn", Detail: "防火墙和云安全组状态无法从面板可靠检测。", Hint: firewallHint})
+	firewallItem := checklistItem{ID: "firewall", Label: "防火墙与安全组", Status: "warn", Detail: "防火墙和云安全组状态无法从面板可靠检测。", Hint: firewallHint}
+	firewallPorts := ports
+	if len(firewallPorts) == 0 {
+		firewallPorts = []int{27015}
+	}
+	ufw := []string{"sudo ufw allow " + panelPort() + "/tcp"}
+	firewalld := "sudo firewall-cmd --permanent --add-port=" + panelPort() + "/tcp"
+	for _, port := range firewallPorts {
+		ufw = append(ufw,
+			"sudo ufw allow "+strconv.Itoa(port)+"/udp",
+			"sudo ufw allow "+strconv.Itoa(port)+"/tcp")
+		firewalld += " --add-port=" + strconv.Itoa(port) + "/udp --add-port=" + strconv.Itoa(port) + "/tcp"
+	}
+	firewalld += " && sudo firewall-cmd --reload"
+	firewallItem.FixCommands = append(ufw,
+		"# firewalld（Fedora/RHEL）改用：",
+		firewalld,
+		"# 云服务器还需在云厂商控制台的安全组中放行同样的端口")
+	result = append(result, firewallItem)
 
-	writeJSON(w, http.StatusOK, map[string]any{"items": result})
+	return result
 }
 
 // panelPort extracts the panel listen port from FRAGPANEL_ADDR so the
