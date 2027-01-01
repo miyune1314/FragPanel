@@ -53,6 +53,10 @@ type runtime struct {
 	// drives the refresh TTL. Both guarded by Manager.mu.
 	statusRefreshing  bool
 	lastStatusAttempt time.Time
+	// logEnsured marks that server file logging (sv_logfile +
+	// "log on") was enabled for the current run, so match
+	// score/phase events land in game/csgo/logs/*.log.
+	logEnsured bool
 }
 
 type Manager struct {
@@ -119,6 +123,12 @@ func (m *Manager) snapshotLocked(rt *runtime) instance.Instance {
 		i.StatusUpdatedAt = &updatedAt
 	}
 	i.Players, i.Humans, i.Bots, i.MaxPlayers = copyInt(i.Players), copyInt(i.Humans), copyInt(i.Bots), copyInt(i.MaxPlayers)
+	i.GameType, i.GameMode = copyInt(i.GameType), copyInt(i.GameMode)
+	i.ScoreCT, i.ScoreT, i.Round, i.MaxRounds = copyInt(i.ScoreCT), copyInt(i.ScoreT), copyInt(i.Round), copyInt(i.MaxRounds)
+	if i.ServerFPS != nil {
+		fps := *i.ServerFPS
+		i.ServerFPS = &fps
+	}
 	i.Map, i.Hostname, i.ServerVersion = copyString(i.Map), copyString(i.Hostname), copyString(i.ServerVersion)
 	if i.VACActive != nil {
 		vacActive := *i.VACActive
@@ -422,6 +432,7 @@ func (m *Manager) Start(id string) (instance.Instance, error) {
 	rt.instance.Status, rt.instance.PID = "starting", cmd.Process.Pid
 	rt.instance.StartedAt = &now
 	rt.instance.ClearRuntimeStatus()
+	rt.logEnsured = false
 	rt.lastStatusAttempt = time.Time{}
 	if err := m.persistLocked(); err != nil {
 		_ = cmd.Process.Kill()
@@ -624,8 +635,28 @@ func (m *Manager) RefreshStatus(id string) (instance.Instance, error) {
 	if !i.Active() {
 		return i, nil
 	}
-	output, callErr := rcon.Execute(fmt.Sprintf("127.0.0.1:%d", i.Port), i.RCONPassword, "status", statusRefreshTimeout)
+	address := fmt.Sprintf("127.0.0.1:%d", i.Port)
+	output, callErr := rcon.Execute(address, i.RCONPassword, "status", statusRefreshTimeout)
 	parsed := rcon.ParseStatus(output)
+	// Mode, round cap and server FPS ride along on the same pooled
+	// connection; failures leave the last-known values in place.
+	var gameType, gameMode, maxRounds *int
+	var serverFPS *float64
+	if callErr == nil {
+		if out, err := rcon.Execute(address, i.RCONPassword, "game_type", statusRefreshTimeout); err == nil {
+			gameType = rcon.ParseCvarInt(out, "game_type")
+		}
+		if out, err := rcon.Execute(address, i.RCONPassword, "game_mode", statusRefreshTimeout); err == nil {
+			gameMode = rcon.ParseCvarInt(out, "game_mode")
+		}
+		if out, err := rcon.Execute(address, i.RCONPassword, "mp_maxrounds", statusRefreshTimeout); err == nil {
+			maxRounds = rcon.ParseCvarInt(out, "mp_maxrounds")
+		}
+		if out, err := rcon.Execute(address, i.RCONPassword, "stats", statusRefreshTimeout); err == nil {
+			serverFPS = rcon.ParseStatsFPS(out)
+		}
+		m.ensureServerLogging(id, i)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rt := m.items[id]
@@ -638,9 +669,42 @@ func (m *Manager) RefreshStatus(id string) (instance.Instance, error) {
 			rt.instance.RCONOK = false
 		} else {
 			rt.instance.Players, rt.instance.Humans, rt.instance.Bots = parsed.Players, parsed.Humans, parsed.Bots
-			rt.instance.MaxPlayers, rt.instance.Map = parsed.MaxPlayers, parsed.Map
+			// CS2 status reports "(0 max)" without
+			// -maxplayers_override; fall back to the launch
+			// arg, then to the setup-seeded cap, never 0.
+			maxPlayers := parsed.MaxPlayers
+			if maxPlayers == nil {
+				maxPlayers = argIntValue(rt.instance.Args, "-maxplayers_override")
+			}
+			if maxPlayers == nil && rt.instance.MaxPlayers != nil && *rt.instance.MaxPlayers > 0 {
+				maxPlayers = rt.instance.MaxPlayers
+			}
+			rt.instance.MaxPlayers, rt.instance.Map = maxPlayers, parsed.Map
 			rt.instance.Hostname, rt.instance.ServerVersion = parsed.Hostname, parsed.Version
 			rt.instance.VACActive = parsed.VACActive
+			rt.instance.Hibernating = parsed.Hibernating
+			if gameType != nil {
+				rt.instance.GameType = gameType
+			} else if rt.instance.GameType == nil {
+				rt.instance.GameType = argIntValue(rt.instance.Args, "+game_type")
+			}
+			if gameMode != nil {
+				rt.instance.GameMode = gameMode
+			} else if rt.instance.GameMode == nil {
+				rt.instance.GameMode = argIntValue(rt.instance.Args, "+game_mode")
+			}
+			if maxRounds != nil {
+				rt.instance.MaxRounds = maxRounds
+			}
+			if serverFPS != nil {
+				rt.instance.ServerFPS = serverFPS
+			}
+			foldMatchLog(&rt.instance)
+			if rt.instance.Hibernating && rt.instance.MatchPhase != "ended" {
+				rt.instance.MatchPhase = "hibernating"
+			} else if rt.instance.MatchPhase == "hibernating" {
+				rt.instance.MatchPhase = ""
+			}
 			now := time.Now()
 			rt.instance.StatusUpdatedAt = &now
 			rt.instance.RCONOK = true
@@ -651,6 +715,24 @@ func (m *Manager) RefreshStatus(id string) (instance.Instance, error) {
 		_ = m.persistLocked()
 	}
 	return m.snapshotLocked(rt), nil
+}
+
+// ensureServerLogging turns on CS2 file logging once per run so
+// match events (score, round, phase) are recorded for
+// foldMatchLog. Best effort: failures only mean no match state.
+func (m *Manager) ensureServerLogging(id string, i instance.Instance) {
+	m.mu.Lock()
+	rt := m.items[id]
+	if rt == nil || rt.logEnsured || !rt.instance.Active() {
+		m.mu.Unlock()
+		return
+	}
+	rt.logEnsured = true
+	m.mu.Unlock()
+	address := fmt.Sprintf("127.0.0.1:%d", i.Port)
+	for _, command := range []string{"sv_logfile true", "sv_logflush true", "log on"} {
+		_, _ = rcon.Execute(address, i.RCONPassword, command, statusRefreshTimeout)
+	}
 }
 
 func (m *Manager) Subscribe(id string, replay int) ([]LogLine, chan LogLine, error) {

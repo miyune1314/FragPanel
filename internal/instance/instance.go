@@ -137,6 +137,23 @@ type Instance struct {
 	// can show last-known players/map as stale instead of blank.
 	StatusUpdatedAt *time.Time `json:"statusUpdatedAt"`
 	RCONOK          bool       `json:"rconOk"`
+	// GameType/GameMode are the live game_type/game_mode cvars
+	// (0/1 competitive, 0/0 casual, 1/2 deathmatch); nil unknown.
+	GameType *int `json:"gameType"`
+	GameMode *int `json:"gameMode"`
+	// MatchPhase is warmup | live | halftime | ended | hibernating,
+	// derived from the server log file events plus the status
+	// hibernating marker; "" when unknown.
+	MatchPhase string `json:"matchPhase"`
+	// ScoreCT/ScoreT/Round/MaxRounds come from log events and the
+	// mp_maxrounds cvar; nil when no match data has been seen.
+	ScoreCT   *int `json:"scoreCt"`
+	ScoreT    *int `json:"scoreT"`
+	Round     *int `json:"round"`
+	MaxRounds *int `json:"maxRounds"`
+	// ServerFPS is the FPS column of RCON "stats" (~tick rate).
+	ServerFPS   *float64 `json:"serverFps"`
+	Hibernating bool     `json:"hibernating"`
 }
 
 // Active reports whether the instance process is up (starting or
@@ -151,6 +168,9 @@ func (i Instance) Active() bool {
 func (i *Instance) ClearRuntimeStatus() {
 	i.Players, i.Humans, i.Bots, i.MaxPlayers = nil, nil, nil, nil
 	i.Map, i.Hostname, i.ServerVersion, i.VACActive = nil, nil, nil, nil
+	i.GameType, i.GameMode, i.ScoreCT, i.ScoreT = nil, nil, nil, nil
+	i.Round, i.MaxRounds, i.ServerFPS = nil, nil, nil
+	i.MatchPhase, i.Hibernating = "", false
 	i.StatusUpdatedAt = nil
 	i.RCONOK = false
 }
@@ -188,6 +208,15 @@ type Response struct {
 	VACActive       *bool      `json:"vacActive"`
 	StatusUpdatedAt *time.Time `json:"statusUpdatedAt"`
 	RCONOK          bool       `json:"rconOk"`
+	GameType        *int       `json:"gameType"`
+	GameMode        *int       `json:"gameMode"`
+	MatchPhase      string     `json:"matchPhase"`
+	ScoreCT         *int       `json:"scoreCt"`
+	ScoreT          *int       `json:"scoreT"`
+	Round           *int       `json:"round"`
+	MaxRounds       *int       `json:"maxRounds"`
+	ServerFPS       *float64   `json:"serverFps"`
+	Hibernating     bool       `json:"hibernating"`
 }
 
 func (i Instance) Public() Response {
@@ -206,6 +235,10 @@ func (i Instance) Public() Response {
 		MaxPlayers: i.MaxPlayers, Map: i.Map, Hostname: i.Hostname,
 		ServerVersion: i.ServerVersion, VACActive: i.VACActive,
 		StatusUpdatedAt: i.StatusUpdatedAt, RCONOK: i.RCONOK,
+		GameType: i.GameType, GameMode: i.GameMode,
+		MatchPhase: i.MatchPhase, ScoreCT: i.ScoreCT, ScoreT: i.ScoreT,
+		Round: i.Round, MaxRounds: i.MaxRounds, ServerFPS: i.ServerFPS,
+		Hibernating: i.Hibernating,
 	}
 }
 

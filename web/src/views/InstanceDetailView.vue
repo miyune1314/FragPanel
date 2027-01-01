@@ -36,8 +36,13 @@ import {
   formatUptime,
   isActive,
   isStale,
+  modeText,
+  phaseText,
   playersText as formatPlayers,
+  roundText,
+  scoreText,
   staleText,
+  tickText,
   vacMismatch,
 } from '../utils/instance'
 import InstanceActions from '../components/InstanceActions.vue'
@@ -327,6 +332,26 @@ onBeforeUnmount(() => {
             <div class="band-item">
               <n-text depth="3" class="band-label">状态</n-text>
               <status-tag :status="instance.status" />
+            </div>
+            <div class="band-item">
+              <n-text depth="3" class="band-label">模式</n-text>
+              <span class="band-value">{{ modeText(instance) }}</span>
+            </div>
+            <div class="band-item">
+              <n-text depth="3" class="band-label">比赛状态</n-text>
+              <span class="band-value">{{ phaseText(instance) }}</span>
+            </div>
+            <div class="band-item">
+              <n-text depth="3" class="band-label">比分</n-text>
+              <span class="band-value">{{ scoreText(instance) }}</span>
+            </div>
+            <div class="band-item">
+              <n-text depth="3" class="band-label">回合</n-text>
+              <span class="band-value">{{ roundText(instance) }}</span>
+            </div>
+            <div class="band-item">
+              <n-text depth="3" class="band-label">Tick</n-text>
+              <span class="band-value">{{ tickText(instance) }}</span>
             </div>
             <div class="band-item">
               <n-text depth="3" class="band-label">地图</n-text>

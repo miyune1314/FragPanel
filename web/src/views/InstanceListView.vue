@@ -35,8 +35,13 @@ import {
   formatUptime,
   isActive,
   isStale,
+  modeText,
+  phaseText,
   playersText,
+  roundText,
+  scoreText,
   staleText,
+  tickText,
 } from '../utils/instance'
 // Creation wizards load on demand, not with the list.
 const InstanceFormModal = defineAsyncComponent(
@@ -281,27 +286,45 @@ onBeforeUnmount(() => {
                   {{ inst.hostname }}
                 </span>
               </div>
-              <div class="meta-row">
-                <n-text depth="3">地图</n-text>
-                <span class="mono meta-value" :title="inst.map ?? undefined">
-                  {{ inst.map ?? '—' }}
-                </span>
-                <n-tag
-                  v-if="isStale(inst)"
-                  type="warning"
-                  size="small"
-                  :bordered="false"
-                >
-                  数据可能已过期
-                </n-tag>
-              </div>
-              <div class="meta-row">
-                <n-text depth="3">玩家</n-text>
-                <span>{{ playersText(inst) }}</span>
-              </div>
-              <div v-if="isActive(inst)" class="meta-row">
-                <n-text depth="3">运行时长</n-text>
-                <span>{{ formatUptime(inst.startedAt, now) }}</span>
+              <!-- One card, everything: mode/phase/map/players/
+                   score/round/uptime/tick at a glance. -->
+              <div class="info-grid">
+                <div class="info-cell">
+                  <n-text depth="3" class="info-label">模式</n-text>
+                  <span class="info-value">{{ modeText(inst) }}</span>
+                </div>
+                <div class="info-cell">
+                  <n-text depth="3" class="info-label">比赛状态</n-text>
+                  <span class="info-value">{{ phaseText(inst) }}</span>
+                </div>
+                <div class="info-cell">
+                  <n-text depth="3" class="info-label">地图</n-text>
+                  <span class="mono info-value" :title="inst.map ?? undefined">
+                    {{ inst.map ?? '—' }}
+                  </span>
+                </div>
+                <div class="info-cell">
+                  <n-text depth="3" class="info-label">玩家</n-text>
+                  <span class="info-value">{{ playersText(inst) }}</span>
+                </div>
+                <div class="info-cell">
+                  <n-text depth="3" class="info-label">比分</n-text>
+                  <span class="info-value">{{ scoreText(inst) }}</span>
+                </div>
+                <div class="info-cell">
+                  <n-text depth="3" class="info-label">回合</n-text>
+                  <span class="info-value">{{ roundText(inst) }}</span>
+                </div>
+                <div class="info-cell">
+                  <n-text depth="3" class="info-label">运行时长</n-text>
+                  <span class="info-value">
+                    {{ isActive(inst) ? formatUptime(inst.startedAt, now) : '—' }}
+                  </span>
+                </div>
+                <div class="info-cell">
+                  <n-text depth="3" class="info-label">Tick</n-text>
+                  <span class="info-value">{{ tickText(inst) }}</span>
+                </div>
               </div>
               <div class="meta-row">
                 <n-text depth="3">连接</n-text>
@@ -318,6 +341,14 @@ onBeforeUnmount(() => {
                   </template>
                   复制
                 </n-button>
+                <n-tag
+                  v-if="isStale(inst)"
+                  type="warning"
+                  size="small"
+                  :bordered="false"
+                >
+                  数据可能已过期
+                </n-tag>
               </div>
               <n-text
                 v-if="inst.status === 'starting'"
@@ -485,6 +516,31 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+}
+
+.info-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 16px;
+}
+
+.info-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.info-label {
+  font-size: 11.5px;
+}
+
+.info-value {
+  font-size: 13.5px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .meta-dir {

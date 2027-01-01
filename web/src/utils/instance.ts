@@ -32,7 +32,7 @@ export function vacMismatch(inst: Instance): boolean {
 export function playersText(inst: Instance): string {
   if (inst.players === null) return '—'
   const base =
-    inst.maxPlayers === null || inst.maxPlayers <= 0
+    inst.maxPlayers === null || inst.maxPlayers <= 0 || inst.maxPlayers <= 0
       ? `${inst.players}`
       : `${inst.players} / ${inst.maxPlayers}`
   if (inst.humans !== null && inst.bots !== null) {
@@ -88,4 +88,60 @@ export function connectAddress(port: number): string {
 
 export function connectCommand(port: number): string {
   return `connect ${connectAddress(port)}`
+}
+
+/** Human label for game_type/game_mode, e.g. "竞技". */
+export function modeText(inst: Instance): string {
+  if (inst.gameType === null || inst.gameMode === null) return '—'
+  const key = `${inst.gameType}/${inst.gameMode}`
+  const known: Record<string, string> = {
+    '0/0': '休闲',
+    '0/1': '竞技',
+    '0/2': '搭档',
+    '1/0': '军备竞赛',
+    '1/1': '爆破',
+    '1/2': '死斗',
+    '2/0': '训练',
+  }
+  return known[key] ?? `模式 ${key}`
+}
+
+/** Match phase label; hibernating means no humans, match paused. */
+export function phaseText(inst: Instance): string {
+  if (inst.status === 'stopped') return '未运行'
+  if (inst.status === 'starting') return '启动中'
+  switch (inst.matchPhase) {
+    case 'warmup':
+      return '热身中'
+    case 'live':
+      return '比赛进行中'
+    case 'halftime':
+      return '半场休息'
+    case 'ended':
+      return '比赛结束'
+    case 'hibernating':
+      return '休眠中（无人）'
+    default:
+      return inst.hibernating ? '休眠中（无人）' : '等待开赛'
+  }
+}
+
+/** "CT 3 : 2 T" or "—" before any score is known. */
+export function scoreText(inst: Instance): string {
+  if (inst.scoreCt === null || inst.scoreT === null) return '—'
+  return `CT ${inst.scoreCt} : ${inst.scoreT} T`
+}
+
+/** "第 6 / 24 回合", degrading to whatever is known. */
+export function roundText(inst: Instance): string {
+  if (inst.round === null) return '—'
+  return inst.maxRounds === null
+    ? `第 ${inst.round} 回合`
+    : `第 ${inst.round} / ${inst.maxRounds} 回合`
+}
+
+/** Server FPS (~tick), e.g. "64 tick". */
+export function tickText(inst: Instance): string {
+  if (inst.serverFps === null) return '—'
+  return `${Math.round(inst.serverFps)} tick`
 }
