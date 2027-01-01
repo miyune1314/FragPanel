@@ -66,7 +66,7 @@ jobs:
           GOARCH: ${{ matrix.arch }}
         run: |
           mkdir -p dist/package
-          go build -trimpath -ldflags "-s -w" -o "dist/package/${{ matrix.binary }}" ./cmd/fragpanel
+          go build -trimpath -ldflags "-s -w -X github.com/zakonet/FragPanel/internal/server.version=${GITHUB_REF_NAME#v}" -o "dist/package/${{ matrix.binary }}" ./cmd/fragpanel
 
       - name: Package archive
         env:

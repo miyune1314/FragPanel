@@ -32,6 +32,7 @@ import {
   roleAtLeast,
   type SystemInfo,
 } from './api/client'
+import UpdateBanner from './components/UpdateBanner.vue'
 
 const osTheme = useOsTheme()
 const theme = computed(() => (osTheme.value === 'dark' ? darkTheme : null))
@@ -103,11 +104,15 @@ async function onLogout() {
       <n-dialog-provider>
         <n-layout style="height: 100%">
           <n-layout-header v-if="showChrome" bordered class="app-header">
-            <router-link to="/" class="brand">{{ panelState.name }}</router-link>
+            <span class="brand-wrap">
+              <router-link to="/" class="brand">{{ panelState.name }}</router-link>
+              <n-text v-if="system?.version" depth="3" class="brand-version">
+                v{{ system.version }}
+              </n-text>
+            </span>
             <n-space align="center" :size="8">
               <n-text v-if="system" depth="3" class="system-info">
-                v{{ system.version }} · 实例 {{ system.instances }} ·
-                运行中 {{ system.running }}
+                实例 {{ system.instances }} · 运行中 {{ system.running }}
               </n-text>
               <n-button
                 size="small"
@@ -165,6 +170,7 @@ async function onLogout() {
                 : 'height: 100%;'
             "
           >
+            <update-banner v-if="showChrome" />
             <router-view v-slot="{ Component, route: viewRoute }">
               <transition name="fp-page" mode="out-in">
                 <component :is="Component" :key="viewRoute.fullPath" />
@@ -185,6 +191,18 @@ async function onLogout() {
   padding: 0 20px;
   height: 56px;
   animation: fp-fade var(--fp-motion-slow) var(--fp-ease-out) both;
+}
+
+.brand-wrap {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.brand-version {
+  font-size: 12.5px;
+  white-space: nowrap;
 }
 
 .brand {

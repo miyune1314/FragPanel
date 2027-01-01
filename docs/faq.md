@@ -114,3 +114,42 @@ sudo systemctl start fragpanel
 ## 改了配置不生效
 
 `server.cfg` 和启动参数大多在实例启动时读取，改完重启实例。面板设置页改的面板名、会话时长是即时生效的；改自己的密码后其他会话会被踢下线，当前会话保留。
+
+## 升级失败 / 想回滚到旧版本
+
+升级用 `deploy/upgrade.sh`（见[部署指南](deployment.md#升级与回滚)）：它会先备份旧二进制为 `/usr/local/bin/fragpanel.bak-<旧版本>`，新版本健康检查不过会自动回滚，一般不用手动干预。手动回滚：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/zakonet/FragPanel/main/deploy/upgrade.sh | sudo sh -s -- --list-backups
+curl -fsSL https://raw.githubusercontent.com/zakonet/FragPanel/main/deploy/upgrade.sh | sudo sh -s -- --rollback
+```
+
+- 下载或校验阶段失败：当前版本完全没动，多半是网络连不上 GitHub 或版本号写错，按脚本打印的排查命令处理后重跑。
+- 升级后自动回滚了：新版本起不来，看 `journalctl -u fragpanel -n 100 --no-pager` 找原因（常见是新版本要求改配置、或端口被占）。面板已经回到旧版本正常运行，不用慌。
+- 没有备份可回滚：用 `FRAGPANEL_VERSION=vX.Y.Z` 指定旧版本重跑一键安装，数据和密码不动。
+
+## HTTPS 证书签不下来 / 域名打不开
+
+先分清是 Caddy 没起来还是证书没签下来：
+
+```sh
+sudo systemctl status caddy
+sudo journalctl -u caddy -n 100 --no-pager
+curl -v http://127.0.0.1:8080/healthz   # 面板本身先确认是好的
+```
+
+- 域名解析：`dig +short panel.example.com` 应该返回本机公网 IP；刚改 DNS 要等生效。解析到别的机器上证书必然签不下来。
+- 80/443 没放行：主机防火墙和云安全组都要放行 80/tcp、443/tcp。Let's Encrypt 的 HTTP 验证走 80，只放 443 不够。
+- 80/443 被别的程序占了：`sudo ss -tlnp | grep -E ':80|:443'`，常见是之前装的 Nginx/Apache，先停掉或改走手动反代。
+- 发行版默认 Caddyfile 里有 `:80` 站点：可能挡住验证和跳转，删掉那个默认区块（安装脚本备份过原文件）后 `sudo systemctl reload caddy`。
+- 域名已经在你原有 Caddy 配置里：安装脚本为不动你的配置会跳过自动写入并打印片段，确认你那段反代到 `127.0.0.1:8080` 即可。
+
+## 装完没有自动创建实例
+
+自动创建只在带 `FRAGPANEL_CREATE_INSTANCE=1`（或交互终端下回答 y）时发生，管道运行默认跳过；`FRAGPANEL_SKIP_INSTANCE=1` 会明确跳过。创建失败只警告、不影响面板，脚本输出里会写原因，常见是：
+
+- 重跑安装时 admin 密码已在面板里改过，脚本用环境文件里的旧密码登录失败。登录面板用快速创建向导手动建即可，或改回密码后重跑。
+- 面板里已经有实例了：脚本不会重复建，这是故意的。
+- 实例名/目录含不支持的字符：按脚本提示改 `FRAGPANEL_INSTANCE_NAME` / `FRAGPANEL_INSTANCE_DIR`。
+
+手动建的填法：目录 `/var/lib/fragpanel/instances/match-1`、游戏端口 27015、填 RCON 密码和 GSLT，见[部署指南](deployment.md#自动创建首个实例可选)。
