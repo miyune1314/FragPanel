@@ -10,6 +10,8 @@ export interface SetupFormModel {
   serverPassword: string
   rconPassword: string
   gslt: string
+  /** VAC switch; false launches with -insecure. */
+  vac: boolean
 }
 
 export function randomPassword(length = 16): string {
@@ -28,6 +30,7 @@ export function defaultSetupForm(hostname = ''): SetupFormModel {
     serverPassword: '',
     rconPassword: randomPassword(),
     gslt: '',
+    vac: true,
   }
 }
 
@@ -42,6 +45,7 @@ export function toSetupInput(form: SetupFormModel): SetupInput {
     serverPassword: form.serverPassword,
     gameType: mode.gameType,
     gameMode: mode.gameMode,
+    vac: form.vac,
   }
 }
 

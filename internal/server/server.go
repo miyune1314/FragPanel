@@ -18,6 +18,7 @@ import (
 	"github.com/zakonet/FragPanel/internal/configfiles"
 	"github.com/zakonet/FragPanel/internal/instance"
 	"github.com/zakonet/FragPanel/internal/process"
+	"github.com/zakonet/FragPanel/internal/rcon"
 	"github.com/zakonet/FragPanel/internal/store"
 	"github.com/zakonet/FragPanel/internal/webui"
 )
@@ -639,7 +640,7 @@ func (s *Server) system(w http.ResponseWriter, r *http.Request) {
 	items := s.manager.List()
 	running := 0
 	for _, item := range items {
-		if item.Status == "running" {
+		if item.Active() {
 			running++
 		}
 	}
@@ -850,6 +851,10 @@ func (s *Server) rcon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, output, err := s.manager.RCON(r.PathValue("id"), input.Command)
+	if errors.Is(err, rcon.ErrCommandTooLong) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if errors.Is(err, process.ErrConflict) {
 		writeError(w, http.StatusConflict, "instance is not running")
 		return

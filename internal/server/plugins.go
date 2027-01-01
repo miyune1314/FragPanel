@@ -171,7 +171,7 @@ func (s *Server) pluginsFor(item instance.Instance) pluginsResponse {
 		disabled = filepath.Join(enabled, ".fragpanel-unavailable-disabled")
 	}
 	return pluginsResponse{
-		MetaMod:            pluginPresence{Installed: directoryExists(filepath.Join(item.Dir, "game", "csgo", "addons", "metamod"))},
+		MetaMod: pluginPresence{Installed: directoryExists(filepath.Join(item.Dir, "game", "csgo", "addons", "metamod"))},
 		// The api/ directory only exists in a real CounterStrikeSharp
 		// install; uploading a plugin alone creates plugins/ first.
 		CounterStrikeSharp: pluginPresence{Installed: directoryExists(filepath.Join(item.Dir, "game", "csgo", "addons", "counterstrikesharp", "api"))},

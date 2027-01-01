@@ -16,13 +16,25 @@ import (
 	"unicode/utf8"
 
 	"github.com/zakonet/FragPanel/internal/process"
+	"github.com/zakonet/FragPanel/internal/rcon"
 )
 
-// playerEntry is one connected player parsed from the RCON "status" output.
+// maxBanMinutes caps a timed ban at one year, matching the
+// frontend's ban-duration input (0 = permanent).
+const maxBanMinutes = 525600
+
+// playerEntry is one connected player parsed from the RCON "status"
+// output. SteamID is empty when the output carries none (CS2's table
+// has no SteamID column; bots never have one) — such players can be
+// kicked by name but not banned by SteamID.
 type playerEntry struct {
+	UserID           int    `json:"userId"`
 	Name             string `json:"name"`
 	SteamID          string `json:"steamId"`
 	Ping             int    `json:"ping"`
+	Loss             int    `json:"loss"`
+	State            string `json:"state"`
+	IsBot            bool   `json:"isBot"`
 	ConnectedSeconds int64  `json:"connectedSeconds"`
 	Address          string `json:"address"`
 }
@@ -43,10 +55,10 @@ var (
 	// Classic Source status line:
 	// #  2 "Player Name" STEAM_1:0:12345678 05:23 42 0 active 786432 1.2.3.4:27005
 	// #  3 "BOT Bob" BOT active
-	statusClassicPattern = regexp.MustCompile(`^#\s*\d+\s+"([^"]*)"\s+(\S+)(?:\s+(\d+:\d+(?::\d+)?)\s+(\d+)\s+\d+\s+\S+)?`)
+	statusClassicPattern = regexp.MustCompile(`^#\s*(\d+)\s+"([^"]*)"\s+(\S+)(?:\s+(\d+:\d+(?::\d+)?)\s+(\d+)\s+(\d+)\s+(\S+)|\s+(\S+))?`)
 	// CS2 status table line:
 	//    0    12:34   45    0     active 786432 1.2.3.4:27005 'Player Name'
-	statusCS2Pattern = regexp.MustCompile(`^\s*\d+\s+(\d+:\d+(?::\d+)?)\s+(\d+)\s+\d+\s+\S+\s+\d+\s+(\S+)\s+'(.*)'\s*$`)
+	statusCS2Pattern = regexp.MustCompile(`^\s*(\d+)\s+(\d+:\d+(?::\d+)?)\s+(\d+)\s+(\d+)\s+(\S+)\s+\d+\s+(\S+)\s+'(.*)'\s*$`)
 	// SteamID spellings accepted in status output and API input.
 	steamIDPattern    = regexp.MustCompile(`^(?:STEAM_[0-5]:[01]:\d{1,10}|\[U:1:\d{1,10}\]|7656\d{13})$`)
 	steamIDToken      = regexp.MustCompile(`STEAM_[0-5]:[01]:\d{1,10}|\[U:1:\d{1,10}\]|7656\d{13}`)
@@ -79,24 +91,34 @@ func parseStatusPlayers(output string) []playerEntry {
 	for _, line := range strings.Split(output, "\n") {
 		line = strings.TrimRight(line, "\r")
 		if match := statusClassicPattern.FindStringSubmatch(line); match != nil {
-			entry := playerEntry{Name: match[1]}
-			if steamIDPattern.MatchString(match[2]) {
-				entry.SteamID = match[2]
+			entry := playerEntry{UserID: atoiOrZero(match[1]), Name: match[2]}
+			if steamIDPattern.MatchString(match[3]) {
+				entry.SteamID = match[3]
 			}
-			entry.ConnectedSeconds = parseConnectedSeconds(match[3])
-			entry.Ping, _ = strconv.Atoi(match[4])
+			entry.IsBot = match[3] == "BOT"
+			entry.ConnectedSeconds = parseConnectedSeconds(match[4])
+			entry.Ping = atoiOrZero(match[5])
+			entry.Loss = atoiOrZero(match[6])
+			entry.State = match[7]
+			if entry.State == "" {
+				entry.State = match[8]
+			}
 			entry.Address = addressPattern.FindString(line)
 			players = append(players, entry)
 			continue
 		}
 		if match := statusCS2Pattern.FindStringSubmatch(line); match != nil {
 			entry := playerEntry{
-				Name:             match[4],
-				Ping:             atoiOrZero(match[2]),
-				ConnectedSeconds: parseConnectedSeconds(match[1]),
+				UserID:           atoiOrZero(match[1]),
+				Name:             match[7],
+				Ping:             atoiOrZero(match[3]),
+				Loss:             atoiOrZero(match[4]),
+				State:            match[5],
+				ConnectedSeconds: parseConnectedSeconds(match[2]),
 			}
-			if addressPattern.MatchString(match[3]) {
-				entry.Address = match[3]
+			entry.IsBot = strings.HasPrefix(entry.Name, "BOT ")
+			if addressPattern.MatchString(match[6]) {
+				entry.Address = match[6]
 			}
 			// Some builds include a SteamID column; pick it up if present.
 			entry.SteamID = steamIDToken.FindString(line)
@@ -152,19 +174,25 @@ func buildKickCommand(name, reason string) (string, error) {
 // buildBanCommand builds the RCON command that bans a SteamID for the given
 // number of minutes (0 means permanent) and kicks the player if connected.
 func buildBanCommand(steamID string, minutes int) (string, error) {
-	if !validSteamID(steamID) {
-		return "", errors.New("steamId is invalid")
+	if strings.TrimSpace(steamID) == "" {
+		return "", errors.New("该玩家没有可用的 SteamID，无法封禁：CS2 的 status 输出不包含 SteamID（机器人也没有），只能踢出该玩家，或手动填写 SteamID 后再封禁")
 	}
-	if minutes < 0 || minutes > 43200 {
-		return "", errors.New("minutes must be between 0 and 43200")
+	if !validSteamID(steamID) {
+		return "", errors.New("steamId 格式无效，无法封禁：请填写 STEAM_X:Y:Z、[U:1:Z] 或 17 位 SteamID64")
+	}
+	if minutes < 0 || minutes > maxBanMinutes {
+		return "", fmt.Errorf("封禁时长需在 0 到 %d 分钟之间（0 为永久）", maxBanMinutes)
 	}
 	return fmt.Sprintf("banid %d %s kick", minutes, steamID), nil
 }
 
 // buildUnbanCommand builds the RCON command that lifts a SteamID ban.
 func buildUnbanCommand(steamID string) (string, error) {
+	if strings.TrimSpace(steamID) == "" {
+		return "", errors.New("缺少 SteamID，无法解封")
+	}
 	if !validSteamID(steamID) {
-		return "", errors.New("steamId is invalid")
+		return "", errors.New("steamId 格式无效，无法解封：请填写 STEAM_X:Y:Z、[U:1:Z] 或 17 位 SteamID64")
 	}
 	return "removeid " + steamID, nil
 }
@@ -177,6 +205,8 @@ func (s *Server) execRCON(w http.ResponseWriter, id, command string) (string, bo
 		return output, true
 	}
 	switch {
+	case errors.Is(err, rcon.ErrCommandTooLong):
+		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, process.ErrConflict):
 		writeError(w, http.StatusConflict, "instance is not running")
 	case errors.Is(err, process.ErrNotFound):
@@ -193,7 +223,7 @@ func (s *Server) listPlayers(w http.ResponseWriter, r *http.Request) {
 		mapManagerError(w, err)
 		return
 	}
-	if item.Status != "running" {
+	if !item.Active() {
 		writeJSON(w, http.StatusOK, map[string]any{"players": []playerEntry{}, "running": false})
 		return
 	}
@@ -229,7 +259,7 @@ func (s *Server) kickPlayer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "steamId or name is required")
 		return
 	}
-	if item.Status != "running" {
+	if !item.Active() {
 		writeError(w, http.StatusConflict, "instance is not running")
 		return
 	}
@@ -375,7 +405,7 @@ func (s *Server) banPlayer(w http.ResponseWriter, r *http.Request) {
 
 	applied := false
 	message := ""
-	if item.Status == "running" {
+	if item.Active() {
 		if _, _, err := s.manager.RCON(item.ID, command); err != nil {
 			message = "ban recorded but RCON failed: " + err.Error()
 		} else {
@@ -456,7 +486,7 @@ func (s *Server) unbanPlayer(w http.ResponseWriter, r *http.Request) {
 
 	applied := false
 	message := ""
-	if item.Status == "running" {
+	if item.Active() {
 		if _, _, err := s.manager.RCON(item.ID, command); err != nil {
 			message = "ban removed but RCON failed: " + err.Error()
 		} else {

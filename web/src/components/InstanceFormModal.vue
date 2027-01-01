@@ -9,6 +9,8 @@ import {
   NInputNumber,
   NModal,
   NSpace,
+  NSwitch,
+  NText,
   type FormInst,
   type FormRules,
 } from 'naive-ui'
@@ -37,10 +39,16 @@ const model = reactive({
   executable: '',
   argsText: '',
   steamcmdPath: 'steamcmd',
+  vac: true,
 })
 
 const isEdit = computed(() => props.instance !== null)
 const title = computed(() => (isEdit.value ? '编辑实例' : '新建实例'))
+const gsltPlaceholder = computed(() =>
+  props.instance?.hasGslt
+    ? '已设置，保持 *** 不变；清空则移除'
+    : '游戏服务器登录令牌，可留空',
+)
 const rconPlaceholder = computed(() =>
   props.instance?.hasRconPassword
     ? '已设置，留空保持不变'
@@ -61,6 +69,7 @@ watch(
     model.executable = inst?.executable ?? ''
     model.argsText = inst ? inst.args.join('\n') : ''
     model.steamcmdPath = inst?.steamcmdPath ?? 'steamcmd'
+    model.vac = inst?.vac ?? true
   },
 )
 
@@ -97,6 +106,7 @@ async function onSave() {
       .map((line) => line.trim())
       .filter(Boolean),
     steamcmdPath: model.steamcmdPath.trim() || 'steamcmd',
+    insecure: !model.vac,
   }
   saving.value = true
   error.value = ''
@@ -164,8 +174,16 @@ async function onSave() {
         <n-input
           v-model:value="model.gslt"
           class="mono"
-          placeholder="游戏服务器登录令牌，可留空"
+          :placeholder="gsltPlaceholder"
         />
+      </n-form-item>
+      <n-form-item label="VAC" path="vac">
+        <n-space align="center" :size="10">
+          <n-switch v-model:value="model.vac" />
+          <n-text depth="3" style="font-size: 12.5px">
+            {{ model.vac ? '开启 VAC 反作弊保护' : '关闭后以 -insecure 启动，不受 VAC 保护' }}（重启实例生效）
+          </n-text>
+        </n-space>
       </n-form-item>
       <n-form-item label="可执行文件" path="executable">
         <n-input

@@ -456,7 +456,7 @@ func (s *Server) instanceMetrics(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "range must be one of live, 1h, 6h, 24h, 3d, 7d, 30d")
 		return
 	}
-	running := item.Status == "running" && item.PID > 0
+	running := item.Active() && item.PID > 0
 	state := s.metrics()
 	shouldSample := running
 	if shouldSample && !forceRequested(r) {
@@ -770,7 +770,7 @@ func (s *Server) startMetricsSampler() {
 		for range ticker.C {
 			ticks++
 			for _, item := range s.manager.List() {
-				if item.Status != "running" || item.PID <= 0 {
+				if !item.Active() || item.PID <= 0 {
 					continue
 				}
 				s.appendMetricsHistory(item.ID, s.sampleInstance(item))

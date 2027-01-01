@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/zakonet/FragPanel/internal/process"
+	"github.com/zakonet/FragPanel/internal/rcon"
 )
 
 var (
@@ -117,7 +118,7 @@ func buildCommand(action string, params map[string]any) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		minutes, err := commandInteger(params, "minutes", 0, 0, 43200)
+		minutes, err := commandInteger(params, "minutes", 0, 0, maxBanMinutes)
 		if err != nil {
 			return "", err
 		}
@@ -201,6 +202,10 @@ func (s *Server) command(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, output, err := s.manager.RCON(r.PathValue("id"), command)
+	if errors.Is(err, rcon.ErrCommandTooLong) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if errors.Is(err, process.ErrConflict) {
 		writeError(w, http.StatusConflict, "instance is not running")
 		return

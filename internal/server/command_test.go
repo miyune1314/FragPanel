@@ -66,7 +66,7 @@ func TestBuildCommandRejectsInvalidInput(t *testing.T) {
 		{name: "rounds too high", action: "max_rounds", params: map[string]any{"rounds": 101}},
 		{name: "rounds nonnumeric", action: "max_rounds", params: map[string]any{"rounds": "many"}},
 		{name: "rounds fractional", action: "max_rounds", params: map[string]any{"rounds": json.Number("1.5")}},
-		{name: "ban too long", action: "ban", params: map[string]any{"player": "player", "minutes": 43201}},
+		{name: "ban too long", action: "ban", params: map[string]any{"player": "player", "minutes": 525601}},
 		{name: "ban negative", action: "ban", params: map[string]any{"player": "player", "minutes": -1}},
 		{name: "unknown action", action: "rcon", params: map[string]any{"command": "quit"}},
 		{name: "say missing message", action: "say"},

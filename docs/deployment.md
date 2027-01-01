@@ -45,7 +45,7 @@ curl -fsSL https://raw.githubusercontent.com/zakonet/FragPanel/main/install.sh |
 
 1. 检查系统是 Linux、架构是 amd64 或 arm64；不是 root 时尝试用 sudo 重新运行（通过管道运行时必须直接用 `sudo sh`）。
 2. 检查面板端口（默认 8080）有没有被其它进程占用：被占就直接停下来并给出换端口重跑的命令，不会先装一堆东西再失败。占用者是 FragPanel 本身（升级重跑）时正常继续。同时预检 `/var/lib` 所在分区空闲空间：低于 80 GB 警告（CS2 约 71 GB），低于 1 GB 直接停下并给出腾空间的命令。
-3. amd64 上安装 SteamCMD 需要的 32 位运行库：Debian/Ubuntu 装 `lib32gcc-s1`、`lib32stdc++6`（会先 `dpkg --add-architecture i386`），Fedora/RHEL 装 `glibc.i686`、`libstdc++.i686`，Arch 需要先在 `/etc/pacman.conf` 启用 multilib 再装 `lib32-gcc-libs`。这一步失败只警告，不中断安装，面板检查清单页会继续提示。
+3. amd64 上安装 SteamCMD 需要的 32 位运行库：Debian/Ubuntu 装 `lib32gcc-s1`、`lib32stdc++6`（会先 `dpkg --add-architecture i386`），Fedora/RHEL 装 `glibc.i686`、`libstdc++.i686`，Arch 需要先在 `/etc/pacman.conf` 启用 multilib 再装 `lib32-gcc-libs`；同时装 libicu（Debian/Ubuntu `libicu-dev`、Fedora/RHEL `libicu`、Arch `icu`），它是 CounterStrikeSharp（.NET 插件框架）的依赖，缺了插件框架无法加载。这一步失败只警告，不中断安装，面板检查清单页会继续提示。
 4. 从 GitHub Releases 下载对应架构的 `fragpanel-<版本>-linux-<架构>.tar.gz`，并用同 release 的 `checksums.txt` 校验 SHA-256（系统没有 `sha256sum` 时跳过校验并警告）。
 5. 把二进制安装到 `/usr/local/bin/fragpanel`。
 6. 创建系统用户 `fragpanel`（无登录 shell），创建数据目录 `/var/lib/fragpanel`（属主 `fragpanel`，权限 0750）和配置目录 `/etc/fragpanel`。

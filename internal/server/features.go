@@ -297,7 +297,7 @@ func (s *Server) cloneInstance(w http.ResponseWriter, r *http.Request) {
 	created, err := s.manager.Create(instance.Instance{
 		Name: name, Dir: dir, Executable: source.Executable, Args: args,
 		Port: port, RCONPassword: source.RCONPassword, GSLT: "",
-		SteamCMDPath: source.SteamCMDPath,
+		SteamCMDPath: source.SteamCMDPath, Insecure: source.Insecure,
 	})
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())

@@ -112,7 +112,7 @@ func (s *Server) addWorkshop(w http.ResponseWriter, r *http.Request) {
 			flag = "+host_workshop_collection"
 		}
 		switch item.Status {
-		case "running":
+		case "running", "starting":
 			command := fmt.Sprintf("%s %s", strings.TrimPrefix(flag, "+"), input.WorkshopID)
 			if _, _, err := s.manager.RCON(item.ID, command); err != nil {
 				message = err.Error()

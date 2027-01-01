@@ -270,7 +270,9 @@ func (s *Server) watchInstanceCrash(ctx context.Context, instanceID string) {
 			return // instance deleted
 		}
 		switch item.Status {
-		case "running":
+		case "running", "starting":
+			// "starting" (process up, RCON not answering yet) counts
+			// as up: a crash during startup is still a crash.
 			wasRunning = true
 			continue
 		case "stopping", "updating":

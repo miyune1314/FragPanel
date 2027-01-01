@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import {
+  NAlert,
   NButton,
   NConfigProvider,
   NDialogProvider,
@@ -30,6 +31,7 @@ import {
   ROLE_LABELS,
   api,
   authState,
+  connectionState,
   panelState,
   roleAtLeast,
   type SystemInfo,
@@ -89,7 +91,9 @@ watch(
     window.clearInterval(systemTimer)
     if (show) {
       void loadSystem()
-      systemTimer = window.setInterval(loadSystem, 10000)
+      systemTimer = window.setInterval(() => {
+        if (!document.hidden) void loadSystem()
+      }, 10000)
     }
   },
   { immediate: true },
@@ -275,6 +279,14 @@ async function onLogout() {
             :content-style="showChrome ? undefined : 'height: 100%;'"
             :content-class="showChrome ? 'app-content-inner' : undefined"
           >
+            <n-alert
+              v-if="showChrome && connectionState.offline"
+              type="warning"
+              :bordered="false"
+              style="margin-bottom: 16px"
+            >
+              与面板服务器的连接已中断，正在自动重试；页面数据可能不是最新的。
+            </n-alert>
             <update-banner v-if="showChrome" />
             <router-view v-slot="{ Component, route: viewRoute }">
               <transition name="fp-page" mode="out-in">

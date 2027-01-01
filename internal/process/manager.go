@@ -28,6 +28,15 @@ var (
 
 const firstInstallMinFreeBytes uint64 = 20 << 30
 
+// statusRefreshTTL bounds how often list/get requests may trigger an
+// async RCON status refresh per instance. Refreshes run in the
+// background; requests always serve the last-known values, so a
+// slow or dead RCON never blocks the instance list.
+const statusRefreshTTL = 10 * time.Second
+
+// statusRefreshTimeout bounds one background/explicit status query.
+const statusRefreshTimeout = 3 * time.Second
+
 type LogLine struct {
 	TS   int64  `json:"ts"`
 	Line string `json:"line"`
@@ -39,6 +48,11 @@ type runtime struct {
 	done     chan struct{}
 	logs     []LogLine
 	subs     map[chan LogLine]struct{}
+	// statusRefreshing marks an in-flight async status refresh so
+	// list polling cannot stack up RCON calls; lastStatusAttempt
+	// drives the refresh TTL. Both guarded by Manager.mu.
+	statusRefreshing  bool
+	lastStatusAttempt time.Time
 }
 
 type Manager struct {
@@ -59,6 +73,10 @@ func NewManager(s *store.Store) (*Manager, error) {
 		item := loaded[i]
 		instance.Normalize(&item)
 		item.Status, item.PID, item.StartedAt = "stopped", 0, nil
+		// Players/map/etc. persisted by a previous panel run are
+		// stale the moment the panel restarts (the processes it
+		// managed are gone), so never resurrect them.
+		item.ClearRuntimeStatus()
 		m.items[item.ID] = &runtime{instance: item, subs: make(map[chan LogLine]struct{})}
 	}
 	if err := m.persistLocked(); err != nil {
@@ -78,21 +96,33 @@ func (m *Manager) SetManagedSteamCMD(path string) {
 func (m *Manager) snapshotLocked(rt *runtime) instance.Instance {
 	i := rt.instance
 	i.Args = append([]string{}, i.Args...)
+	copyInt := func(v *int) *int {
+		if v == nil {
+			return nil
+		}
+		n := *v
+		return &n
+	}
+	copyString := func(v *string) *string {
+		if v == nil {
+			return nil
+		}
+		str := *v
+		return &str
+	}
 	if i.StartedAt != nil {
 		startedAt := *i.StartedAt
 		i.StartedAt = &startedAt
 	}
-	if i.Players != nil {
-		players := *i.Players
-		i.Players = &players
+	if i.StatusUpdatedAt != nil {
+		updatedAt := *i.StatusUpdatedAt
+		i.StatusUpdatedAt = &updatedAt
 	}
-	if i.MaxPlayers != nil {
-		maxPlayers := *i.MaxPlayers
-		i.MaxPlayers = &maxPlayers
-	}
-	if i.Map != nil {
-		currentMap := *i.Map
-		i.Map = &currentMap
+	i.Players, i.Humans, i.Bots, i.MaxPlayers = copyInt(i.Players), copyInt(i.Humans), copyInt(i.Bots), copyInt(i.MaxPlayers)
+	i.Map, i.Hostname, i.ServerVersion = copyString(i.Map), copyString(i.Hostname), copyString(i.ServerVersion)
+	if i.VACActive != nil {
+		vacActive := *i.VACActive
+		i.VACActive = &vacActive
 	}
 	return i
 }
@@ -105,22 +135,60 @@ func (m *Manager) persistLocked() error {
 	return m.store.SaveInstances(items)
 }
 
+// List returns every instance with its last-known status fields.
+// Active (starting/running) instances whose status is older than
+// statusRefreshTTL get a background refresh kicked off; the list
+// itself never waits on RCON.
 func (m *Manager) List() []instance.Instance {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	items := make([]instance.Instance, 0, len(m.items))
 	for _, rt := range m.items {
+		m.maybeRefreshStatusLocked(rt)
 		items = append(items, m.snapshotLocked(rt))
 	}
 	return items
 }
 
+// maybeRefreshStatusLocked starts one async status refresh for an
+// active instance when the TTL has passed and none is in flight.
+// The caller holds m.mu; the refresh itself runs unlocked.
+func (m *Manager) maybeRefreshStatusLocked(rt *runtime) {
+	if !rt.instance.Active() || rt.statusRefreshing {
+		return
+	}
+	if time.Since(rt.lastStatusAttempt) < statusRefreshTTL {
+		return
+	}
+	rt.statusRefreshing = true
+	rt.lastStatusAttempt = time.Now()
+	id := rt.instance.ID
+	go func() {
+		_, _ = m.RefreshStatus(id)
+		m.mu.Lock()
+		if current := m.items[id]; current != nil {
+			current.statusRefreshing = false
+		}
+		m.mu.Unlock()
+	}()
+}
+
 func (m *Manager) Get(id string) (instance.Instance, error) {
+	return m.get(id, true)
+}
+
+// get is Get with optional async-refresh triggering; internal
+// callers that are about to talk RCON themselves (RefreshStatus,
+// RCON) pass false so they do not spawn a duplicate refresh.
+func (m *Manager) get(id string, triggerRefresh bool) (instance.Instance, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rt := m.items[id]
 	if rt == nil {
 		return instance.Instance{}, ErrNotFound
+	}
+	if triggerRefresh {
+		m.maybeRefreshStatusLocked(rt)
 	}
 	return m.snapshotLocked(rt), nil
 }
@@ -141,6 +209,16 @@ func (m *Manager) Create(item instance.Instance) (instance.Instance, error) {
 		return instance.Instance{}, errors.New("port must be between 1 and 65535")
 	}
 	instance.Normalize(&item)
+	// A redaction placeholder on create has no stored secret to
+	// restore; never persist it as a real GSLT/password/arg value.
+	if item.GSLT == instance.RedactedPlaceholder {
+		item.GSLT = ""
+	}
+	if item.RCONPassword == instance.RedactedPlaceholder {
+		item.RCONPassword = ""
+	}
+	item.Args = instance.RestoreRedactedArgs(item.Args, nil)
+	item.ClearRuntimeStatus()
 	id, err := makeID()
 	if err != nil {
 		return instance.Instance{}, err
@@ -193,8 +271,30 @@ func (m *Manager) updateConfig(id string, item instance.Instance, keepEmptyRCON 
 	if keepEmptyRCON && item.RCONPassword == "" {
 		item.RCONPassword = rt.instance.RCONPassword
 	}
+	// The edit form is prefilled from the redacted API response, so
+	// "***" means "unchanged": restore the stored secret instead of
+	// overwriting it. A different value (including "") is a real
+	// change and passes through. This applies to the GSLT field,
+	// the RCON password, and secret values inside args alike.
+	if item.GSLT == instance.RedactedPlaceholder {
+		item.GSLT = rt.instance.GSLT
+	}
+	if item.RCONPassword == instance.RedactedPlaceholder {
+		item.RCONPassword = rt.instance.RCONPassword
+	}
+	item.Args = instance.RestoreRedactedArgs(item.Args, rt.instance.Args)
 	item.ID, item.Status = id, "stopped"
 	item.PID, item.StartedAt = 0, nil
+	// Runtime status belongs to the previous run/configuration and
+	// is never taken from an edit payload (a form prefilled before
+	// the server stopped must not resurrect stale players/map).
+	// Only the setup flow seeds maxPlayers/map, via UpdateSetup
+	// (keepEmptyRCON=false).
+	maxPlayers, currentMap := item.MaxPlayers, item.Map
+	item.ClearRuntimeStatus()
+	if !keepEmptyRCON {
+		item.MaxPlayers, item.Map = maxPlayers, currentMap
+	}
 	old := m.snapshotLocked(rt)
 	rt.instance = item
 	if err := m.persistLocked(); err != nil {
@@ -297,6 +397,7 @@ func (m *Manager) Start(id string) (instance.Instance, error) {
 	if len(args) == 0 {
 		args = defaultArgs(i)
 	}
+	args = applyVACArg(args, i.Insecure)
 	if home, err := os.UserHomeDir(); err == nil {
 		if err := ensureSteamClientLinks(home, steamCMDDir(i, m.managedSteamCMD)); err != nil {
 			m.appendLocked(rt, "warning: could not link steamclient.so into ~/.steam: "+err.Error())
@@ -315,9 +416,13 @@ func (m *Manager) Start(id string) (instance.Instance, error) {
 	now := time.Now()
 	completed := make(chan struct{})
 	rt.cmd, rt.done = cmd, completed
-	rt.instance.Status, rt.instance.PID = "running", cmd.Process.Pid
+	// "starting" until the first RCON status succeeds (see
+	// RefreshStatus); the background refresher kicked off below
+	// and list polling drive that transition.
+	rt.instance.Status, rt.instance.PID = "starting", cmd.Process.Pid
 	rt.instance.StartedAt = &now
-	rt.instance.Players, rt.instance.MaxPlayers, rt.instance.Map = nil, nil, nil
+	rt.instance.ClearRuntimeStatus()
+	rt.lastStatusAttempt = time.Time{}
 	if err := m.persistLocked(); err != nil {
 		_ = cmd.Process.Kill()
 		rt.cmd, rt.done = nil, nil
@@ -327,6 +432,7 @@ func (m *Manager) Start(id string) (instance.Instance, error) {
 		writer.Close()
 		return instance.Instance{}, err
 	}
+	m.maybeRefreshStatusLocked(rt)
 	out := m.snapshotLocked(rt)
 	m.mu.Unlock()
 	go m.reap(rt, cmd, completed, writer)
@@ -340,6 +446,7 @@ func (m *Manager) reap(rt *runtime, cmd *exec.Cmd, done chan struct{}, writer *l
 	if rt.cmd == cmd {
 		rt.cmd, rt.done = nil, nil
 		rt.instance.Status, rt.instance.PID, rt.instance.StartedAt = "stopped", 0, nil
+		rt.instance.ClearRuntimeStatus()
 		_ = m.persistLocked()
 	}
 	close(done)
@@ -481,6 +588,7 @@ func (m *Manager) finishUpdate(rt *runtime, cmd *exec.Cmd, done chan struct{}, w
 	if rt.cmd == cmd {
 		rt.cmd, rt.done = nil, nil
 		rt.instance.Status, rt.instance.PID, rt.instance.StartedAt = "stopped", 0, nil
+		rt.instance.ClearRuntimeStatus()
 		_ = m.persistLocked()
 	}
 	close(done)
@@ -488,26 +596,35 @@ func (m *Manager) finishUpdate(rt *runtime, cmd *exec.Cmd, done chan struct{}, w
 }
 
 func (m *Manager) RCON(id, command string) (instance.Instance, string, error) {
-	i, err := m.Get(id)
+	i, err := m.get(id, false)
 	if err != nil {
 		return instance.Instance{}, "", err
 	}
-	if i.Status != "running" {
+	if !i.Active() {
 		return i, "", ErrConflict
+	}
+	if err := rcon.CheckCommandLength(command); err != nil {
+		return i, "", err
 	}
 	output, err := rcon.Execute(fmt.Sprintf("127.0.0.1:%d", i.Port), i.RCONPassword, command, 4*time.Second)
 	return i, output, err
 }
 
+// RefreshStatus queries RCON "status" now and folds the result into
+// the instance. On success a "starting" instance becomes "running"
+// and statusUpdatedAt/rconOk are set. On failure the last-known
+// players/map/etc. are kept (rconOk=false) instead of being blanked,
+// so a transient RCON hiccup does not make a populated server look
+// empty; a still-starting instance stays "starting".
 func (m *Manager) RefreshStatus(id string) (instance.Instance, error) {
-	i, err := m.Get(id)
+	i, err := m.get(id, false)
 	if err != nil {
 		return instance.Instance{}, err
 	}
-	if i.Status != "running" {
+	if !i.Active() {
 		return i, nil
 	}
-	output, callErr := rcon.Execute(fmt.Sprintf("127.0.0.1:%d", i.Port), i.RCONPassword, "status", 3*time.Second)
+	output, callErr := rcon.Execute(fmt.Sprintf("127.0.0.1:%d", i.Port), i.RCONPassword, "status", statusRefreshTimeout)
 	parsed := rcon.ParseStatus(output)
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -515,11 +632,21 @@ func (m *Manager) RefreshStatus(id string) (instance.Instance, error) {
 	if rt == nil {
 		return instance.Instance{}, ErrNotFound
 	}
-	if rt.instance.Status == "running" {
+	if rt.instance.Active() {
+		rt.lastStatusAttempt = time.Now()
 		if callErr != nil {
-			rt.instance.Players, rt.instance.MaxPlayers, rt.instance.Map = nil, nil, nil
+			rt.instance.RCONOK = false
 		} else {
-			rt.instance.Players, rt.instance.MaxPlayers, rt.instance.Map = parsed.Players, parsed.MaxPlayers, parsed.Map
+			rt.instance.Players, rt.instance.Humans, rt.instance.Bots = parsed.Players, parsed.Humans, parsed.Bots
+			rt.instance.MaxPlayers, rt.instance.Map = parsed.MaxPlayers, parsed.Map
+			rt.instance.Hostname, rt.instance.ServerVersion = parsed.Hostname, parsed.Version
+			rt.instance.VACActive = parsed.VACActive
+			now := time.Now()
+			rt.instance.StatusUpdatedAt = &now
+			rt.instance.RCONOK = true
+			if rt.instance.Status == "starting" {
+				rt.instance.Status = "running"
+			}
 		}
 		_ = m.persistLocked()
 	}

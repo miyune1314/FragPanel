@@ -28,8 +28,18 @@ const dialog = useDialog()
 const players = ref<Player[]>([])
 const running = ref(false)
 const bans = ref<BanEntry[]>([])
+const bansError = ref('')
 const loading = ref(true)
 const loadError = ref('')
+/** When the current player list landed; durations tick up from here. */
+const fetchedAt = ref(Date.now())
+const now = ref(Date.now())
+const narrowQuery = window.matchMedia('(max-width: 720px)')
+const isNarrow = ref(narrowQuery.matches)
+const onNarrowChange = (event: MediaQueryListEvent) => {
+  isNarrow.value = event.matches
+}
+narrowQuery.addEventListener('change', onNarrowChange)
 const autoRefresh = ref(true)
 const busyKey = ref('')
 const canEdit = computed(() => roleAtLeast('operator'))
@@ -48,22 +58,70 @@ function formatDuration(seconds: number | null): string {
 
 async function load(silent = false) {
   if (!silent) loading.value = true
-  try {
-    const [result, banList] = await Promise.all([
-      features2Api.players(props.instanceId),
-      features2Api.bans(props.instanceId).catch(() => [] as BanEntry[]),
-    ])
-    players.value = result.players
-    running.value = result.running
-    bans.value = banList
+  // Players and bans fail independently: a bans failure must surface as
+  // an error, never as a fake "no bans" empty state.
+  const [playersResult, bansResult] = await Promise.allSettled([
+    features2Api.players(props.instanceId),
+    features2Api.bans(props.instanceId),
+  ])
+  if (playersResult.status === 'fulfilled') {
+    players.value = playersResult.value.players
+    running.value = playersResult.value.running
+    fetchedAt.value = Date.now()
+    now.value = fetchedAt.value
     loadError.value = ''
-  } catch (err) {
-    if (!silent) {
-      loadError.value = err instanceof Error ? err.message : '加载玩家列表失败'
-    }
-  } finally {
-    loading.value = false
+  } else if (!silent || players.value.length === 0) {
+    loadError.value =
+      playersResult.reason instanceof Error
+        ? playersResult.reason.message
+        : '加载玩家列表失败'
   }
+  if (bansResult.status === 'fulfilled') {
+    bans.value = bansResult.value
+    bansError.value = ''
+  } else {
+    bansError.value =
+      bansResult.reason instanceof Error
+        ? bansResult.reason.message
+        : '加载封禁列表失败'
+  }
+  loading.value = false
+}
+
+const playerCounts = computed(() => {
+  const bots = players.value.filter((player) => player.isBot).length
+  return { total: players.value.length, bots, humans: players.value.length - bots }
+})
+
+const hasPlayerWithoutSteamId = computed(() =>
+  players.value.some((player) => !player.steamId),
+)
+
+/** Connected duration, advanced locally between polls. */
+function connectedText(player: Player): string {
+  if (player.connectedSeconds === null || player.connectedSeconds === undefined) {
+    return '—'
+  }
+  const elapsed = Math.max(0, Math.floor((now.value - fetchedAt.value) / 1000))
+  return formatDuration(player.connectedSeconds + elapsed)
+}
+
+const STATE_LABELS: Record<string, string> = {
+  active: '活跃',
+  connecting: '连接中',
+  challenging: '验证中',
+  connected: '已连接',
+  spawning: '生成中',
+  disconnecting: '断开中',
+}
+
+function pingColor(player: Player): string | undefined {
+  if (player.isBot || player.ping === null || player.ping === undefined) {
+    return undefined
+  }
+  if (player.ping <= 60) return '#18a058'
+  if (player.ping <= 120) return '#f0a020'
+  return '#d03050'
 }
 
 async function act(key: string, fn: () => Promise<unknown>, okText: string) {
@@ -87,7 +145,7 @@ function onKick(player: Player) {
     negativeText: '取消',
     onPositiveClick: () =>
       act(
-        `kick-${player.steamId || player.name}`,
+        `kick-${player.userId}`,
         () => features2Api.kickPlayer(props.instanceId, player),
         `已踢出 ${player.name}`,
       ),
@@ -122,7 +180,7 @@ function onBan(player: Player) {
     negativeText: '取消',
     onPositiveClick: () =>
       act(
-        `ban-${player.steamId || player.name}`,
+        `ban-${player.userId}`,
         () =>
           features2Api.banPlayer(
             props.instanceId,
@@ -152,32 +210,94 @@ function onUnban(ban: BanEntry) {
 
 const playerColumns = computed<DataTableColumns<Player>>(() => {
   const columns: DataTableColumns<Player> = [
-    { title: '玩家', key: 'name', minWidth: 140 },
     {
-      title: 'Steam ID',
-      key: 'steamId',
-      minWidth: 150,
-      render: (row) => h('span', { class: 'mono' }, row.steamId || '—'),
+      title: '玩家',
+      key: 'name',
+      minWidth: 140,
+      render: (row) =>
+        h(NSpace, { align: 'center', size: 6, wrap: false }, () => [
+          h(
+            'span',
+            {
+              style:
+                'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px',
+              title: row.name,
+            },
+            row.name,
+          ),
+          ...(row.isBot
+            ? [
+                h(
+                  NTag,
+                  { size: 'small', type: 'info', bordered: false },
+                  () => 'BOT',
+                ),
+              ]
+            : []),
+        ]),
     },
-    {
-      title: 'Ping',
-      key: 'ping',
-      width: 80,
-      render: (row) => (row.ping === null || row.ping === undefined ? '—' : `${row.ping} ms`),
-    },
-    {
-      title: '已连接',
-      key: 'connectedSeconds',
-      width: 120,
-      render: (row) => formatDuration(row.connectedSeconds),
-    },
-    {
+  ]
+  if (!isNarrow.value) {
+    columns.push(
+      {
+        title: 'Steam ID',
+        key: 'steamId',
+        minWidth: 150,
+        render: (row) => h('span', { class: 'mono' }, row.steamId || '—'),
+      },
+      {
+        title: '状态',
+        key: 'state',
+        width: 90,
+        render: (row) =>
+          row.state ? (STATE_LABELS[row.state] ?? row.state) : '—',
+      },
+    )
+  }
+  columns.push({
+    title: 'Ping',
+    key: 'ping',
+    width: 84,
+    render: (row) =>
+      row.isBot || row.ping === null || row.ping === undefined
+        ? '—'
+        : h(
+            'span',
+            { style: `color:${pingColor(row)};font-weight:600` },
+            `${row.ping} ms`,
+          ),
+  })
+  if (!isNarrow.value) {
+    columns.push({
+      title: '丢包',
+      key: 'loss',
+      width: 72,
+      render: (row) => {
+        if (row.loss === null || row.loss === undefined) return '—'
+        const color =
+          row.loss >= 10 ? '#d03050' : row.loss > 0 ? '#f0a020' : undefined
+        return h(
+          'span',
+          color ? { style: `color:${color};font-weight:600` } : {},
+          `${row.loss}%`,
+        )
+      },
+    })
+  }
+  columns.push({
+    title: '已连接',
+    key: 'connectedSeconds',
+    width: 120,
+    render: (row) => connectedText(row),
+  })
+  if (!isNarrow.value) {
+    columns.push({
       title: '地址',
       key: 'address',
       minWidth: 140,
       render: (row) => h('span', { class: 'mono' }, row.address || '—'),
-    },
-  ]
+    })
+  }
   if (canEdit.value) {
     columns.push({
       title: '操作',
@@ -191,7 +311,7 @@ const playerColumns = computed<DataTableColumns<Player>>(() => {
               size: 'small',
               quaternary: true,
               type: 'warning',
-              loading: busyKey.value === `kick-${row.steamId || row.name}`,
+              loading: busyKey.value === `kick-${row.userId}`,
               onClick: () => onKick(row),
             },
             () => '踢出',
@@ -202,7 +322,13 @@ const playerColumns = computed<DataTableColumns<Player>>(() => {
               size: 'small',
               quaternary: true,
               type: 'error',
-              loading: busyKey.value === `ban-${row.steamId || row.name}`,
+              // Bans are keyed by SteamID; without one there is nothing
+              // durable to ban (bots, players still connecting).
+              disabled: !row.steamId,
+              title: row.steamId
+                ? undefined
+                : '该玩家没有 SteamID（BOT 或尚未完成连接），无法封禁',
+              loading: busyKey.value === `ban-${row.userId}`,
               onClick: () => onBan(row),
             },
             () => '封禁',
@@ -273,13 +399,21 @@ watch(
   () => void load(true),
 )
 
+let clockTimer: number | undefined
 onMounted(() => {
   void load()
   timer = window.setInterval(() => {
     if (autoRefresh.value && !document.hidden) void load(true)
   }, 10000)
+  clockTimer = window.setInterval(() => {
+    if (!document.hidden) now.value = Date.now()
+  }, 1000)
 })
-onBeforeUnmount(() => window.clearInterval(timer))
+onBeforeUnmount(() => {
+  window.clearInterval(timer)
+  window.clearInterval(clockTimer)
+  narrowQuery.removeEventListener('change', onNarrowChange)
+})
 </script>
 
 <template>
@@ -287,7 +421,11 @@ onBeforeUnmount(() => window.clearInterval(timer))
     <n-space align="center" justify="space-between" :wrap="true" style="margin-bottom: 14px">
       <n-space align="center" :size="10">
         <n-tag :type="running ? 'success' : 'default'" size="small" :bordered="false">
-          {{ running ? `运行中 · ${players.length} 名玩家` : '实例未运行' }}
+          {{
+            running
+              ? `运行中 · ${playerCounts.total} 名玩家（真人 ${playerCounts.humans} · BOT ${playerCounts.bots}）`
+              : '实例未运行'
+          }}
         </n-tag>
         <n-text v-if="!canEdit" depth="3" style="font-size: 12.5px">
           只读角色不能踢出或封禁玩家。
@@ -308,8 +446,19 @@ onBeforeUnmount(() => window.clearInterval(timer))
     </n-space>
 
     <n-spin :show="loading">
-      <n-alert v-if="loadError" type="error" :bordered="false">
-        {{ loadError }}
+      <n-alert
+        v-if="loadError"
+        type="error"
+        :bordered="false"
+        title="加载玩家列表失败"
+      >
+        <div>{{ loadError }}</div>
+        <n-button size="small" style="margin-top: 10px" @click="load()">
+          <template #icon>
+            <n-icon><refresh-outline /></n-icon>
+          </template>
+          重试
+        </n-button>
       </n-alert>
       <template v-else>
         <n-empty
@@ -324,16 +473,46 @@ onBeforeUnmount(() => window.clearInterval(timer))
           :bordered="false"
           :single-line="false"
           size="small"
-          :row-key="(row: Player) => row.steamId || row.name"
-          :scroll-x="760"
+          :row-key="(row: Player) => row.userId"
+          :scroll-x="isNarrow ? 460 : 900"
         />
+
+        <n-text
+          v-if="canEdit && hasPlayerWithoutSteamId"
+          depth="3"
+          style="display: block; margin-top: 10px; font-size: 12.5px"
+        >
+          没有 SteamID 的玩家（BOT 或尚未完成连接）无法封禁，封禁按钮已禁用。
+        </n-text>
 
         <div style="margin-top: 28px">
           <n-text strong style="display: block; margin-bottom: 10px">
             封禁列表
           </n-text>
-          <n-empty
-            v-if="bans.length === 0"
+          <n-alert
+            v-if="bansError && bans.length === 0"
+            type="error"
+            :bordered="false"
+            title="加载封禁列表失败"
+          >
+            <div>{{ bansError }}</div>
+            <n-button size="small" style="margin-top: 10px" @click="load()">
+              <template #icon>
+                <n-icon><refresh-outline /></n-icon>
+              </template>
+              重试
+            </n-button>
+          </n-alert>
+          <template v-else>
+            <n-text
+              v-if="bansError"
+              type="warning"
+              style="display: block; margin-bottom: 8px; font-size: 12.5px"
+            >
+              封禁列表刷新失败（{{ bansError }}），以下为上次数据。
+            </n-text>
+            <n-empty
+              v-if="bans.length === 0"
             description="当前没有封禁记录。"
             style="padding: 20px 0"
           />
@@ -344,9 +523,10 @@ onBeforeUnmount(() => window.clearInterval(timer))
             :bordered="false"
             :single-line="false"
             size="small"
-            :row-key="(row: BanEntry) => row.steamId || row.name || row.address || ''"
-            :scroll-x="640"
-          />
+              :row-key="(row: BanEntry) => row.steamId || row.name || row.address || ''"
+              :scroll-x="640"
+            />
+          </template>
         </div>
       </template>
     </n-spin>

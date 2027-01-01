@@ -642,7 +642,7 @@ EOF
 }
 
 if [ "$arch" = amd64 ]; then
-	step "安装 SteamCMD 所需的 32 位运行库"
+	step "安装 SteamCMD 所需的 32 位运行库与 CounterStrikeSharp 所需的 libicu"
 	if command -v apt-get >/dev/null 2>&1; then
 		DEBIAN_FRONTEND=noninteractive
 		export DEBIAN_FRONTEND
@@ -650,37 +650,44 @@ if [ "$arch" = amd64 ]; then
 		if command -v dpkg >/dev/null 2>&1 && ! dpkg --add-architecture i386; then
 			apt_ok=0
 		fi
-		if [ "$apt_ok" -eq 1 ] && apt-get update && apt-get install -y lib32gcc-s1 lib32stdc++6; then
-			printf '32 位运行库已安装。\n'
+		if [ "$apt_ok" -eq 1 ] && apt-get update && apt-get install -y lib32gcc-s1 lib32stdc++6 libicu-dev; then
+			printf '32 位运行库与 libicu 已安装。\n'
 		else
 			warn "32 位运行库安装失败，面板会继续装，但 SteamCMD/CS2 在装好之前跑不起来（清单页也会提示）。常见原因是 apt 源不可用或被锁，修好后手动装：
   sudo dpkg --add-architecture i386
   sudo apt-get update
-  sudo apt-get install -y lib32gcc-s1 lib32stdc++6
+  sudo apt-get install -y lib32gcc-s1 lib32stdc++6 libicu-dev
 装完不用重装面板，直接在面板里重试安装 SteamCMD 即可。"
 		fi
 	elif command -v dnf >/dev/null 2>&1; then
-		if dnf install -y glibc.i686 libstdc++.i686; then
-			printf '32 位运行库已安装。\n'
+		if dnf install -y glibc.i686 libstdc++.i686 libicu; then
+			printf '32 位运行库与 libicu 已安装。\n'
 		else
 			warn "32 位运行库安装失败，面板会继续装，但 SteamCMD/CS2 在装好之前跑不起来（清单页也会提示）。修好 dnf 源后手动装：
-  sudo dnf install -y glibc.i686 libstdc++.i686
+  sudo dnf install -y glibc.i686 libstdc++.i686 libicu
 装完不用重装面板，直接在面板里重试安装 SteamCMD 即可。"
 		fi
 	elif command -v pacman >/dev/null 2>&1; then
 		if [ -r /etc/pacman.conf ] && grep -Eq '^[[:space:]]*\[multilib\][[:space:]]*$' /etc/pacman.conf; then
-			if pacman -Sy --noconfirm lib32-gcc-libs; then
-				printf '32 位运行库已安装。\n'
+			if pacman -Sy --noconfirm lib32-gcc-libs icu; then
+				printf '32 位运行库与 libicu 已安装。\n'
 			else
 				warn "32 位运行库安装失败，面板会继续装，但 SteamCMD/CS2 在装好之前跑不起来（清单页也会提示）。修好 pacman 源后手动装：
-  sudo pacman -Sy --noconfirm lib32-gcc-libs
+  sudo pacman -Sy --noconfirm lib32-gcc-libs icu
 装完不用重装面板，直接在面板里重试安装 SteamCMD 即可。"
 			fi
 		else
+			# icu is in extra (no multilib needed); install it so
+			# CounterStrikeSharp works even before multilib is enabled.
+			if pacman -Sy --noconfirm icu; then
+				printf 'libicu（icu）已安装。\n'
+			else
+				warn "libicu（icu）安装失败，CounterStrikeSharp 插件框架将无法加载；修好 pacman 源后手动装：sudo pacman -Sy --noconfirm icu"
+			fi
 			printf '未启用 Arch multilib，32 位运行库先跳过（面板会继续装）。请编辑 /etc/pacman.conf，取消 [multilib] 区块两行的注释后运行：\n  sudo pacman -Sy --noconfirm lib32-gcc-libs\n装完不用重装面板，直接在面板里重试安装 SteamCMD 即可。\n'
 		fi
 	else
-		warn "未识别到 apt-get、dnf 或 pacman，32 位运行库先跳过（面板会继续装）。请按发行版手动安装 32 位 gcc/stdc++ 运行库（SteamCMD 需要 /lib/ld-linux.so.2），装完在面板里重试安装 SteamCMD；清单页会一直提示到装好为止。"
+		warn "未识别到 apt-get、dnf 或 pacman，32 位运行库与 libicu 先跳过（面板会继续装）。请按发行版手动安装 32 位 gcc/stdc++ 运行库（SteamCMD 需要 /lib/ld-linux.so.2）和 libicu（CounterStrikeSharp 的 .NET 依赖，Debian/Ubuntu 包名 libicu-dev），装完在面板里重试安装 SteamCMD；清单页会一直提示到装好为止。"
 	fi
 else
 	step "跳过 32 位运行库安装"

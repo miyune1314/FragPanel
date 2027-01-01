@@ -173,7 +173,7 @@ func (s *Server) startDemo(w http.ResponseWriter, r *http.Request) {
 		}
 		name = normalized
 	}
-	if item.Status != "running" {
+	if !item.Active() {
 		writeError(w, http.StatusConflict, "instance is not running")
 		return
 	}
@@ -192,7 +192,7 @@ func (s *Server) stopDemo(w http.ResponseWriter, r *http.Request) {
 		mapManagerError(w, err)
 		return
 	}
-	if item.Status != "running" {
+	if !item.Active() {
 		writeError(w, http.StatusConflict, "instance is not running")
 		return
 	}

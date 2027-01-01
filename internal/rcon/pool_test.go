@@ -69,8 +69,9 @@ func (f *fakeRCON) serve(conn net.Conn) {
 				continue
 			}
 			_, _ = conn.Write(EncodePacket(Packet{ID: packet.ID, Type: 2}))
-		case packet.Type == 2 && packet.Payload == "": // sentinel
+		case packet.Type == 0 && packet.Payload == "": // sentinel: empty echo, then end marker
 			_, _ = conn.Write(EncodePacket(Packet{ID: packet.ID, Type: 0}))
+			_, _ = conn.Write(EncodePacket(Packet{ID: packet.ID, Type: 0, Payload: "\x00\x01"}))
 		case packet.Type == 2:
 			select {
 			case f.received <- packet.Payload:
