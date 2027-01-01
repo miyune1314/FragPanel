@@ -1,12 +1,15 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { api, authState, roleAtLeast, setUnauthorizedHandler } from './api/client'
-import LoginView from './views/LoginView.vue'
-import InstanceListView from './views/InstanceListView.vue'
-import InstanceDetailView from './views/InstanceDetailView.vue'
-import SettingsView from './views/SettingsView.vue'
-import ChecklistView from './views/ChecklistView.vue'
-import UsersView from './views/UsersView.vue'
-import PublicStatusView from './views/PublicStatusView.vue'
+// Route-level code splitting: each view (and the Naive UI components only it
+// uses) loads on first visit instead of in the initial bundle. Naive UI is
+// imported by name everywhere, so tree-shaking already applies per chunk.
+const LoginView = () => import('./views/LoginView.vue')
+const InstanceListView = () => import('./views/InstanceListView.vue')
+const InstanceDetailView = () => import('./views/InstanceDetailView.vue')
+const SettingsView = () => import('./views/SettingsView.vue')
+const ChecklistView = () => import('./views/ChecklistView.vue')
+const UsersView = () => import('./views/UsersView.vue')
+const PublicStatusView = () => import('./views/PublicStatusView.vue')
 
 const router = createRouter({
   history: createWebHistory(),

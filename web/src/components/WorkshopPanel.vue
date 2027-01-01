@@ -14,17 +14,17 @@ import {
   NSwitch,
   NTag,
   NText,
-  useDialog,
   useMessage,
 } from 'naive-ui'
 import { AddOutline, TrashOutline } from '@vicons/ionicons5'
 import { roleAtLeast, type InstanceStatus } from '../api/client'
+import { useUndoable } from '../utils/undo'
 import { featuresApi, type WorkshopItem, type WorkshopKind } from '../api/features'
 
 const props = defineProps<{ instanceId: string; status: InstanceStatus }>()
 
 const message = useMessage()
-const dialog = useDialog()
+const undoable = useUndoable()
 
 const items = ref<WorkshopItem[]>([])
 const loading = ref(true)
@@ -90,22 +90,21 @@ async function add() {
 }
 
 function onRemove(item: WorkshopItem) {
-  dialog.warning({
-    title: '移除工坊订阅',
-    content: `确定要移除「${item.name || item.workshopId}」吗？已下载的地图文件不会被删除。`,
-    positiveText: '移除',
-    negativeText: '取消',
-    onPositiveClick: async () => {
-      try {
-        items.value = await featuresApi.removeWorkshop(
-          props.instanceId,
-          item.workshopId,
-        )
-        message.success('已移除')
-      } catch (err) {
-        message.error(err instanceof Error ? err.message : '移除失败')
-      }
+  // Delayed removal (downloaded map files are kept either way): undo toast
+  // instead of a confirm dialog.
+  const index = items.value.findIndex((entry) => entry.workshopId === item.workshopId)
+  items.value = items.value.filter((entry) => entry.workshopId !== item.workshopId)
+  undoable.schedule({
+    label: `已移除工坊订阅「${item.name || item.workshopId}」`,
+    execute: async () => {
+      items.value = await featuresApi.removeWorkshop(props.instanceId, item.workshopId)
     },
+    restore: () => {
+      const next = [...items.value]
+      next.splice(Math.min(index, next.length), 0, item)
+      items.value = next
+    },
+    failureText: '移除失败，已恢复',
   })
 }
 
@@ -135,7 +134,7 @@ onMounted(load)
         <n-input
           v-model:value="form.workshopId"
           placeholder="例如 3070244462 或工坊链接"
-          style="width: 280px"
+          style="width: 280px; max-width: 80vw"
           @keyup.enter="add"
         />
       </n-form-item>

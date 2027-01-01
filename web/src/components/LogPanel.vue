@@ -20,6 +20,10 @@ const message = useMessage()
 const lines = ref<LogLine[]>([])
 const autoScroll = ref(true)
 const connected = ref(false)
+// 'connecting' first attempt, 'reconnecting' after a drop (with attempt #).
+const connectionState = ref<'connecting' | 'connected' | 'reconnecting'>('connecting')
+const reconnectAttempt = ref(0)
+const reconnectInSeconds = ref(0)
 const container = ref<HTMLElement | null>(null)
 const query = ref('')
 const searching = ref(false)
@@ -68,6 +72,13 @@ function clearSearch() {
 let source: EventSource | null = null
 let replaying = true
 let replayTimer: number | undefined
+let reconnectTimer: number | undefined
+let countdownTimer: number | undefined
+let stopped = false
+// Keys of lines already shown, so the server's replay burst after a
+// reconnect does not duplicate the tail. Only consulted while replaying.
+let knownKeys = new Set<string>()
+const lineKey = (entry: LogLine) => `${entry.ts}\u0000${entry.line}`
 
 function formatTime(ts: number): string {
   const d = new Date(ts)
@@ -82,22 +93,31 @@ async function scrollToBottom() {
 }
 
 function connect() {
-  disconnect()
-  // The server replays recent lines on connect; don't animate that burst.
+  window.clearTimeout(reconnectTimer)
+  window.clearInterval(countdownTimer)
+  source?.close()
+  connectionState.value = reconnectAttempt.value > 0 ? 'reconnecting' : 'connecting'
+  // The server replays recent lines on connect; don't animate that burst,
+  // and drop replayed lines we already have (reconnect case).
   replaying = true
+  knownKeys = new Set(lines.value.map(lineKey))
   window.clearTimeout(replayTimer)
   replayTimer = window.setTimeout(() => {
     replaying = false
+    knownKeys.clear()
   }, 800)
   source = new EventSource(
     `/api/instances/${encodeURIComponent(props.instanceId)}/logs`,
   )
   source.onopen = () => {
     connected.value = true
+    connectionState.value = 'connected'
+    reconnectAttempt.value = 0
   }
   source.onmessage = (event) => {
     try {
       const data = JSON.parse(event.data as string) as LogLine
+      if (replaying && knownKeys.has(lineKey(data))) return
       data.fresh = !replaying
       lines.value.push(data)
       if (lines.value.length > MAX_LINES) {
@@ -109,12 +129,36 @@ function connect() {
     }
   }
   source.onerror = () => {
-    // EventSource reconnects on its own; just reflect the state.
+    // Take over reconnection ourselves: EventSource's built-in retry has a
+    // fixed, opaque interval and never gives up or reports progress.
     connected.value = false
+    source?.close()
+    source = null
+    if (stopped) return
+    reconnectAttempt.value += 1
+    connectionState.value = 'reconnecting'
+    // Exponential backoff 1s -> 30s cap, +/-25% jitter.
+    const base = Math.min(1000 * 2 ** (reconnectAttempt.value - 1), 30000)
+    const delay = Math.round(base * (0.75 + Math.random() * 0.5))
+    reconnectInSeconds.value = Math.ceil(delay / 1000)
+    window.clearInterval(countdownTimer)
+    countdownTimer = window.setInterval(() => {
+      reconnectInSeconds.value = Math.max(0, reconnectInSeconds.value - 1)
+    }, 1000)
+    window.clearTimeout(reconnectTimer)
+    reconnectTimer = window.setTimeout(connect, delay)
   }
 }
 
+function reconnectNow() {
+  reconnectAttempt.value = 0
+  connect()
+}
+
 function disconnect() {
+  stopped = true
+  window.clearTimeout(reconnectTimer)
+  window.clearInterval(countdownTimer)
   source?.close()
   source = null
   connected.value = false
@@ -134,11 +178,16 @@ watch(
   () => {
     lines.value = []
     clearSearch()
+    stopped = false
+    reconnectAttempt.value = 0
     connect()
   },
 )
 
-onMounted(connect)
+onMounted(() => {
+  stopped = false
+  connect()
+})
 onBeforeUnmount(() => {
   window.clearTimeout(replayTimer)
   disconnect()
@@ -150,10 +199,27 @@ onBeforeUnmount(() => {
     <div class="log-toolbar">
       <n-space align="center" :size="16">
         <n-space align="center" :size="6">
-          <span class="dot" :class="{ on: connected }" />
+          <span
+            class="dot"
+            :class="{ on: connected, warn: connectionState === 'reconnecting' }"
+          />
           <n-text depth="3" style="font-size: 13px">
-            {{ connected ? '已连接' : '连接中…' }}
+            <template v-if="connected">已连接</template>
+            <template v-else-if="connectionState === 'reconnecting'">
+              连接已断开，{{ reconnectInSeconds }} 秒后重连（第
+              {{ reconnectAttempt }} 次）
+            </template>
+            <template v-else>连接中…</template>
           </n-text>
+          <n-button
+            v-if="connectionState === 'reconnecting'"
+            size="tiny"
+            quaternary
+            type="primary"
+            @click="reconnectNow"
+          >
+            立即重连
+          </n-button>
         </n-space>
         <n-space align="center" :size="6">
           <n-switch v-model:value="autoScroll" size="small" />
@@ -165,6 +231,7 @@ onBeforeUnmount(() => {
           v-model:value="query"
           size="small"
           clearable
+          data-fp-search
           placeholder="搜索日志（输入即过滤，回车查服务器）"
           style="width: 300px; max-width: 60vw"
           @keyup.enter="searchOnServer"
@@ -224,6 +291,22 @@ onBeforeUnmount(() => {
 .dot.on {
   background: #18a058;
   animation: fp-dot-pulse 2s var(--fp-ease-out) infinite;
+}
+
+.dot.warn {
+  background: #f0a020;
+  animation: fp-dot-pulse-warn 1.2s var(--fp-ease-out) infinite;
+}
+
+@media (max-width: 720px) {
+  .log-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .log-view {
+    height: 60vh;
+  }
 }
 
 .log-view {

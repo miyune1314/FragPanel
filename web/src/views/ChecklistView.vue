@@ -78,7 +78,7 @@ async function load(silent = false) {
     loading.value = true
   }
   try {
-    items.value = await api.checklist()
+    items.value = await api.checklist(silent)
     loadError.value = ''
   } catch (err) {
     loadError.value = err instanceof Error ? err.message : '加载检查清单失败'

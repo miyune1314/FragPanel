@@ -173,9 +173,9 @@ func countAdmins(users map[string]store.User) int {
 
 func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 	username := r.PathValue("username")
-	caller, ok := s.requestUser(r)
-	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
+	caller, result := s.authenticate(r)
+	if result != authOK {
+		writeAuthError(w, result)
 		return
 	}
 	if caller.Username == username {

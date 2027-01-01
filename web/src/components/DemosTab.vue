@@ -10,18 +10,18 @@ import {
   NSpin,
   NSwitch,
   NText,
-  useDialog,
   useMessage,
   type DataTableColumns,
 } from 'naive-ui'
 import { DownloadOutline, PlayOutline, RefreshOutline, StopCircleOutline, TrashOutline } from '@vicons/ionicons5'
 import { roleAtLeast, type InstanceStatus } from '../api/client'
+import { useUndoable } from '../utils/undo'
 import { features2Api, type DemoFile } from '../api/features2'
 
 const props = defineProps<{ instanceId: string; status: InstanceStatus }>()
 
 const message = useMessage()
-const dialog = useDialog()
+const undoable = useUndoable()
 
 const demos = ref<DemoFile[]>([])
 const autoRecord = ref(false)
@@ -88,17 +88,19 @@ async function onToggleAuto(value: boolean) {
 }
 
 function onDelete(demo: DemoFile) {
-  dialog.error({
-    title: '删除 Demo',
-    content: `确定要删除「${demo.name}」吗？删除后无法恢复。`,
-    positiveText: '删除',
-    negativeText: '取消',
-    onPositiveClick: () =>
-      act(
-        `delete-${demo.name}`,
-        () => features2Api.deleteDemo(props.instanceId, demo.name),
-        'Demo 已删除',
-      ),
+  // The file is only deleted when the undo window expires.
+  const index = demos.value.findIndex((entry) => entry.name === demo.name)
+  demos.value = demos.value.filter((entry) => entry.name !== demo.name)
+  undoable.schedule({
+    label: `已删除 Demo「${demo.name}」`,
+    execute: () => features2Api.deleteDemo(props.instanceId, demo.name).then(() => undefined),
+    restore: () => {
+      const next = [...demos.value]
+      next.splice(Math.min(index, next.length), 0, demo)
+      demos.value = next
+    },
+    onDone: () => load(true),
+    failureText: '删除 Demo 失败，已恢复',
   })
 }
 

@@ -1,0 +1,1 @@
+import{An as e,Ur as t,k as n}from"./index-P2TH1F0-.js";function r(){let r=t(n,null);return r===null&&e(`use-dialog`,`No outer <n-dialog-provider /> founded.`),r}export{r as t};

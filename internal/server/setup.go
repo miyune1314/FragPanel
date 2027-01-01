@@ -40,19 +40,19 @@ func cleanConfigValue(value string) string {
 func validateSetup(input setupInput) error {
 	hostname := cleanConfigValue(input.Hostname)
 	if hostname == "" || len(hostname) > 64 {
-		return fmt.Errorf("hostname must be between 1 and 64 characters")
+		return fmt.Errorf("服务器名称需在 1 到 64 个字符之间")
 	}
 	if !validMapName.MatchString(input.Map) {
-		return fmt.Errorf("map must be 1 to 64 letters, digits, underscores, or hyphens")
+		return fmt.Errorf("地图名需为 1 到 64 位字母、数字、下划线或连字符，如 de_dust2")
 	}
 	if input.MaxPlayers < 1 || input.MaxPlayers > 64 {
-		return fmt.Errorf("maxPlayers must be between 1 and 64")
+		return fmt.Errorf("最大玩家数需在 1 到 64 之间")
 	}
 	if input.GameType < 0 || input.GameType > 10 || input.GameMode < 0 || input.GameMode > 10 {
-		return fmt.Errorf("gameType and gameMode must be between 0 and 10")
+		return fmt.Errorf("游戏类型与游戏模式需在 0 到 10 之间")
 	}
 	if len(cleanConfigValue(input.ServerPassword)) > 128 || len(cleanConfigValue(input.GSLT)) > 128 || (input.RCONPassword != nil && len(cleanConfigValue(*input.RCONPassword)) > 128) {
-		return fmt.Errorf("password and token values must be at most 128 characters")
+		return fmt.Errorf("密码与令牌长度不能超过 128 个字符")
 	}
 	return nil
 }
@@ -89,7 +89,7 @@ func setupArgs(item instance.Instance, input setupInput) []string {
 }
 
 func instanceDirWriteError(dir string, err error) error {
-	return fmt.Errorf("cannot prepare instance directory %q: the panel process cannot write there. Use a directory under the panel data directory (e.g. /var/lib/fragpanel/<name> for the systemd install), or for a directory elsewhere, chown it to the service user and add a systemd ReadWritePaths drop-in (systemctl edit fragpanel), then restart: %w", dir, err)
+	return fmt.Errorf("无法准备实例目录 %q：面板进程没有写入权限。建议把目录放在面板数据目录下（如 systemd 安装的 /var/lib/fragpanel/<名称>）；若使用其它位置，请将目录 chown 给面板服务用户并添加 systemd ReadWritePaths（systemctl edit fragpanel）后重启面板: %w", dir, err)
 }
 
 func (s *Server) applySetup(item instance.Instance, input setupInput) (instance.Instance, error) {
@@ -122,7 +122,7 @@ func (s *Server) applySetup(item instance.Instance, input setupInput) (instance.
 func (s *Server) setupInstance(w http.ResponseWriter, r *http.Request) {
 	var input setupInput
 	if err := decodeJSON(r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		writeCodedError(w, http.StatusBadRequest, "invalid_request", "请求内容不是有效的 JSON", "刷新页面后重试；若持续出现，请查看面板日志")
 		return
 	}
 	item, err := s.manager.Get(r.PathValue("id"))
@@ -131,7 +131,7 @@ func (s *Server) setupInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if item.Status != "stopped" {
-		writeError(w, http.StatusConflict, "instance must be stopped to apply setup")
+		writeCodedError(w, http.StatusConflict, "instance_running", "实例运行中，无法应用设置", "先停止实例，再保存设置并重新启动")
 		return
 	}
 	updated, err := s.applySetup(item, input)
@@ -139,10 +139,11 @@ func (s *Server) setupInstance(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, process.ErrNotFound) || errors.Is(err, process.ErrConflict) {
 			mapManagerError(w, err)
 		} else {
-			writeError(w, http.StatusBadRequest, err.Error())
+			writeFriendlyError(w, http.StatusBadRequest, err, "")
 		}
 		return
 	}
+	s.invalidateChecklistCache()
 	writeJSON(w, http.StatusOK, updated.Public())
 }
 
@@ -165,7 +166,7 @@ func (s *Server) quickCreateInstance(w http.ResponseWriter, r *http.Request) {
 		Install        bool     `json:"install"`
 	}
 	if err := decodeJSON(r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		writeCodedError(w, http.StatusBadRequest, "invalid_request", "请求内容不是有效的 JSON", "刷新页面后重试；若持续出现，请查看面板日志")
 		return
 	}
 	setup := setupInput{
@@ -174,7 +175,7 @@ func (s *Server) quickCreateInstance(w http.ResponseWriter, r *http.Request) {
 		ServerPassword: input.ServerPassword, GameType: input.GameType, GameMode: input.GameMode,
 	}
 	if err := validateSetup(setup); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeCodedError(w, http.StatusBadRequest, "invalid_request", err.Error(), "")
 		return
 	}
 	created, err := s.manager.Create(instance.Instance{
@@ -188,21 +189,22 @@ func (s *Server) quickCreateInstance(w http.ResponseWriter, r *http.Request) {
 		}(),
 	})
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeFriendlyError(w, http.StatusBadRequest, err, "")
 		return
 	}
 	configured, err := s.applySetup(created, setup)
 	if err != nil {
 		_ = s.manager.Delete(created.ID)
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeFriendlyError(w, http.StatusBadRequest, err, "")
 		return
 	}
 	if input.Install {
 		configured, err = s.manager.UpdateFiles(created.ID)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			writeFriendlyError(w, http.StatusInternalServerError, err, "steamcmd")
 			return
 		}
 	}
+	s.invalidateChecklistCache()
 	writeJSON(w, http.StatusCreated, configured.Public())
 }

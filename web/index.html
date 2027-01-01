@@ -3,10 +3,42 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
     <title>FragPanel — CS2 服务器管理</title>
+    <script>
+      // Apply the persisted theme before first paint so dark-mode users do
+      // not get a white flash while the bundle loads. Keep the storage key
+      // in sync with src/utils/theme.ts.
+      try {
+        var pref = localStorage.getItem('fragpanel-theme')
+        var dark =
+          pref === 'dark' ||
+          (pref !== 'light' &&
+            window.matchMedia('(prefers-color-scheme: dark)').matches)
+        if (dark) document.documentElement.dataset.fpDark = '1'
+      } catch (e) {}
+    </script>
+    <style>
+      /* First-screen skeleton: replaced as soon as Vue mounts into #app. */
+      body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif; background: #fff; }
+      html[data-fp-dark] body { background: #101014; }
+      .fp-skeleton { max-width: 1200px; margin: 0 auto; padding: 80px 20px 48px; }
+      .fp-skeleton-bar { height: 56px; border-bottom: 1px solid rgba(128,128,128,.18); display: flex; align-items: center; padding: 0 20px; font-weight: 600; font-size: 17px; color: #333; }
+      html[data-fp-dark] .fp-skeleton-bar { color: #e6e6e6; }
+      .fp-skeleton-row { height: 18px; border-radius: 4px; margin-bottom: 16px; background: linear-gradient(90deg, rgba(128,128,128,.14) 25%, rgba(128,128,128,.26) 50%, rgba(128,128,128,.14) 75%); background-size: 200% 100%; animation: fp-skeleton-shimmer 1.4s infinite; }
+      @keyframes fp-skeleton-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+      @media (prefers-reduced-motion: reduce) { .fp-skeleton-row { animation: none; } }
+    </style>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <div class="fp-skeleton-bar">FragPanel</div>
+      <div class="fp-skeleton" aria-hidden="true">
+        <div class="fp-skeleton-row" style="width: 32%"></div>
+        <div class="fp-skeleton-row" style="width: 100%; height: 120px"></div>
+        <div class="fp-skeleton-row" style="width: 100%; height: 120px"></div>
+      </div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestCompareVersions(t *testing.T) {
@@ -65,6 +66,7 @@ func resetUpdateCache() {
 	updateCache.mu.Lock()
 	defer updateCache.mu.Unlock()
 	updateCache.result = nil
+	updateCache.checkedAt = time.Time{}
 }
 
 func getUpdateCheck(t *testing.T, handler http.Handler, cookie *http.Cookie) updateCheckResult {
@@ -158,5 +160,38 @@ func TestUpdateCheckDevVersion(t *testing.T) {
 	}
 	if result.Latest != "9.9.9" || result.Error == "" {
 		t.Fatalf("dev build should report latest plus explanation: %+v", result)
+	}
+}
+
+func TestUpdateCheckForceRateLimited(t *testing.T) {
+	hits := mockGitHub(t, http.StatusOK, `{"tag_name":"v0.2.0","html_url":"https://example.test/r"}`)
+	version = "0.1.1"
+	_ = checkForUpdate()
+	// Immediate force is rate-limited: still served from cache.
+	_ = checkForUpdateForce(true)
+	if hits.Load() != 1 {
+		t.Fatalf("force within min interval hit GitHub %d times, want 1", hits.Load())
+	}
+	// After the min interval, force bypasses the hour-long TTL.
+	updateCache.mu.Lock()
+	updateCache.checkedAt = updateCache.checkedAt.Add(-updateForceMinInterval - 1)
+	updateCache.mu.Unlock()
+	_ = checkForUpdateForce(true)
+	if hits.Load() != 2 {
+		t.Fatalf("force after min interval hit GitHub %d times, want 2", hits.Load())
+	}
+	// Plain calls still use the refreshed cache.
+	_ = checkForUpdate()
+	if hits.Load() != 2 {
+		t.Fatalf("plain check hit GitHub %d times, want 2 (cached)", hits.Load())
+	}
+}
+
+func TestUpdateCheckFailureHasCodeAndHint(t *testing.T) {
+	mockGitHub(t, http.StatusInternalServerError, `{"message":"boom"}`)
+	version = "0.1.1"
+	result := checkForUpdate()
+	if result.Code != "update_check_failed" || result.Hint == "" {
+		t.Fatalf("failure result missing code/hint: %+v", result)
 	}
 }

@@ -39,6 +39,16 @@ const (
 	// metricsRCONCacheTTL reuses the last tick/player reading for rapid
 	// polls instead of issuing an RCON call per request.
 	metricsRCONCacheTTL = 4 * time.Second
+	// systemMetricsCacheTTL coalesces rapid/multi-tab polls of the host
+	// metrics (the UI polls every 5s); ?force=1 bypasses.
+	systemMetricsCacheTTL = 2 * time.Second
+	// diskUsageCacheTTL avoids forking df(1) on every poll; disk usage
+	// changes slowly.
+	diskUsageCacheTTL = 30 * time.Second
+	// instanceSampleMinInterval dedupes instance sampling when several
+	// tabs poll at once, so the ring buffer keeps a sane cadence and
+	// RCON is not hit per tab. ?force=1 bypasses.
+	instanceSampleMinInterval = time.Second
 )
 
 type metricSample struct {
@@ -101,11 +111,18 @@ type rconStatsCache struct {
 }
 
 type metricsState struct {
-	mu       sync.Mutex
-	rings    map[string]*sampleRing
-	lastProc map[string]procReading
-	lastRCON map[string]rconStatsCache
-	lastSys  *sysCPUReading
+	mu          sync.Mutex
+	rings       map[string]*sampleRing
+	lastProc    map[string]procReading
+	lastRCON    map[string]rconStatsCache
+	lastSys     *sysCPUReading
+	lastSample  map[string]time.Time
+	sysCache    map[string]any
+	sysCacheAt  time.Time
+	diskTotal   uint64
+	diskUsed    uint64
+	diskOK      bool
+	diskCacheAt time.Time
 }
 
 // metricsStates maps *Server -> *metricsState.
@@ -113,9 +130,10 @@ var metricsStates sync.Map
 
 func (s *Server) metrics() *metricsState {
 	state, _ := metricsStates.LoadOrStore(s, &metricsState{
-		rings:    make(map[string]*sampleRing),
-		lastProc: make(map[string]procReading),
-		lastRCON: make(map[string]rconStatsCache),
+		rings:      make(map[string]*sampleRing),
+		lastProc:   make(map[string]procReading),
+		lastRCON:   make(map[string]rconStatsCache),
+		lastSample: make(map[string]time.Time),
 	})
 	return state.(*metricsState)
 }
@@ -334,6 +352,23 @@ func diskUsage(path string) (total, used uint64, ok bool) {
 	return parseDFOutput(string(out))
 }
 
+// diskUsageCached is diskUsage with a short TTL cache in metricsState.
+func (s *Server) diskUsageCached(force bool) (uint64, uint64, bool) {
+	state := s.metrics()
+	state.mu.Lock()
+	if !force && !state.diskCacheAt.IsZero() && time.Since(state.diskCacheAt) < diskUsageCacheTTL {
+		total, used, ok := state.diskTotal, state.diskUsed, state.diskOK
+		state.mu.Unlock()
+		return total, used, ok
+	}
+	state.mu.Unlock()
+	total, used, ok := diskUsage(s.dataDir)
+	state.mu.Lock()
+	state.diskTotal, state.diskUsed, state.diskOK, state.diskCacheAt = total, used, ok, time.Now()
+	state.mu.Unlock()
+	return total, used, ok
+}
+
 // instanceMetrics handles GET /api/instances/{id}/metrics.
 func (s *Server) instanceMetrics(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -344,7 +379,15 @@ func (s *Server) instanceMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 	running := item.Status == "running" && item.PID > 0
 	state := s.metrics()
-	if running {
+	shouldSample := running
+	if shouldSample && !forceRequested(r) {
+		state.mu.Lock()
+		if time.Since(state.lastSample[id]) < instanceSampleMinInterval {
+			shouldSample = false // serve the ring as-is; skip a duplicate sample
+		}
+		state.mu.Unlock()
+	}
+	if shouldSample {
 		now := time.Now()
 		sample := metricSample{At: now}
 		if content, ok := readProcFile(fmt.Sprintf("%d/stat", item.PID)); ok {
@@ -371,6 +414,7 @@ func (s *Server) instanceMetrics(w http.ResponseWriter, r *http.Request) {
 			state.rings[id] = ring
 		}
 		ring.push(sample)
+		state.lastSample[id] = now
 		state.mu.Unlock()
 	}
 	state.mu.Lock()
@@ -409,6 +453,18 @@ func (s *Server) instanceTickAndPlayers(id string, port int, password string, no
 
 // systemMetrics handles GET /api/system/metrics.
 func (s *Server) systemMetrics(w http.ResponseWriter, r *http.Request) {
+	force := forceRequested(r)
+	state := s.metrics()
+	if !force {
+		state.mu.Lock()
+		if state.sysCache != nil && time.Since(state.sysCacheAt) < systemMetricsCacheTTL {
+			cached := state.sysCache
+			state.mu.Unlock()
+			writeJSON(w, http.StatusOK, cached)
+			return
+		}
+		state.mu.Unlock()
+	}
 	response := map[string]any{
 		"cpuPercent":    0.0,
 		"memoryTotal":   uint64(0),
@@ -431,7 +487,6 @@ func (s *Server) systemMetrics(w http.ResponseWriter, r *http.Request) {
 	if content, ok := readProcFile("stat"); ok {
 		if total, idle, parsed := parseProcStatCPU(content); parsed {
 			now := time.Now()
-			state := s.metrics()
 			state.mu.Lock()
 			prev := state.lastSys
 			if prev == nil || now.Sub(prev.at) > 30*time.Second {
@@ -453,9 +508,13 @@ func (s *Server) systemMetrics(w http.ResponseWriter, r *http.Request) {
 			state.mu.Unlock()
 		}
 	}
-	if total, used, ok := diskUsage(s.dataDir); ok {
+	if total, used, ok := s.diskUsageCached(force); ok {
 		response["diskTotal"] = total
 		response["diskUsed"] = used
 	}
+	state.mu.Lock()
+	state.sysCache = response
+	state.sysCacheAt = time.Now()
+	state.mu.Unlock()
 	writeJSON(w, http.StatusOK, response)
 }

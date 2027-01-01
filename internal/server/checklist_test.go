@@ -2,8 +2,11 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,7 +23,9 @@ func TestChecklistContentsAndInstanceConfiguration(t *testing.T) {
 	cookie := loginCookie(t, handler, "test-password")
 	checklist := func() map[string]checklistItem {
 		t.Helper()
-		response := apiRequest(handler, cookie, http.MethodGet, "/api/checklist", "")
+		// force=1: this test mutates via manager directly, bypassing the
+		// API handlers that invalidate the checklist cache.
+		response := apiRequest(handler, cookie, http.MethodGet, "/api/checklist?force=1", "")
 		if response.Code != http.StatusOK {
 			t.Fatalf("checklist status = %d: %s", response.Code, response.Body.String())
 		}
@@ -139,5 +144,98 @@ func TestCheckInstancePorts(t *testing.T) {
 	}
 	if status, _ := checkInstancePorts(nil); status != "warn" {
 		t.Fatalf("no-instance port status = %q, want warn", status)
+	}
+}
+
+func TestClassifyErrorFriendly(t *testing.T) {
+	cases := []struct {
+		err     error
+		context string
+		code    string
+	}{
+		{errors.New("listen udp :27015: bind: address already in use"), "", "port_in_use"},
+		{errors.New("write /data/x: no space left on device"), "", "disk_full"},
+		{errors.New("only 3.0 GB free on disk; at least 20 GB free is required"), "", "disk_full"},
+		{errors.New("fork/exec steamcmd: no such file or directory: /lib/ld-linux.so.2"), "steamcmd", "missing_32bit_libs"},
+		{fmt.Errorf("open /etc/x: %w", errors.New("permission denied")), "", "permission_denied"},
+		{errors.New("dial tcp 127.0.0.1:27015: connect: connection refused"), "rcon", "rcon_unreachable"},
+		{errors.New("dial tcp: i/o timeout"), "steamcmd", "network_unreachable"},
+		{errors.New("no CS2 executable found in instance directory"), "", "executable_not_found"},
+		{errors.New("name and dir are required"), "", "invalid_request"},
+		{errors.New("port must be between 1 and 65535"), "", "invalid_request"},
+		{errors.New("steamcmd exited with status 8"), "steamcmd", "steamcmd_failed"},
+		{errors.New("something odd"), "", "error"},
+	}
+	for _, tc := range cases {
+		got := classifyError(tc.err, tc.context)
+		if got.Code != tc.code {
+			t.Errorf("classifyError(%q, %q).Code = %q, want %q", tc.err, tc.context, got.Code, tc.code)
+		}
+		if got.Message == "" {
+			t.Errorf("classifyError(%q) has empty message", tc.err)
+		}
+		if tc.code != "error" && got.Hint == "" {
+			t.Errorf("classifyError(%q) code %q has no repair hint", tc.err, tc.code)
+		}
+	}
+}
+
+func TestWriteFriendlyErrorShape(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeFriendlyError(rec, http.StatusConflict, errors.New("bind: address already in use"), "")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	// Frontend compatibility: "error" is the display string; code/hint/detail additive.
+	if !strings.Contains(body["error"], "端口已被占用") || !strings.Contains(body["error"], "建议") {
+		t.Errorf("error field not human-readable: %q", body["error"])
+	}
+	if body["code"] != "port_in_use" || body["hint"] == "" || !strings.Contains(body["detail"], "address already in use") {
+		t.Errorf("unexpected body: %v", body)
+	}
+}
+
+func TestChecklistCacheAndForce(t *testing.T) {
+	app, _, err := New(t.TempDir(), "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := app.checklistItemsCached(false)
+	// Mutate behind the cache's back: cached read must stay stale,
+	// force read must see the new instance.
+	if _, err := app.manager.Create(instance.Instance{
+		Name: "cached", Dir: filepath.Join(t.TempDir(), "cached"), Port: 27112,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stale := app.checklistItemsCached(false)
+	fresh := app.checklistItemsCached(true)
+	statusOf := func(items []checklistItem) string {
+		for _, item := range items {
+			if item.ID == "instances" {
+				return item.Status
+			}
+		}
+		return ""
+	}
+	if statusOf(first) != "warn" || statusOf(stale) != "warn" {
+		t.Errorf("cached checklist should be stale warn, got first=%q stale=%q", statusOf(first), statusOf(stale))
+	}
+	if statusOf(fresh) != "ok" {
+		t.Errorf("force checklist instances = %q, want ok", statusOf(fresh))
+	}
+	// Explicit invalidation also refreshes.
+	if _, err := app.manager.Create(instance.Instance{
+		Name: "second", Dir: filepath.Join(t.TempDir(), "second"), Port: 27113,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app.invalidateChecklistCache()
+	if got := app.checklistItemsCached(false); statusOf(got) != "ok" {
+		t.Errorf("after invalidate instances = %q, want ok", statusOf(got))
 	}
 }

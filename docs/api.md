@@ -1,7 +1,9 @@
 # FragPanel API contract
 
 Base path: `/api`. All request/response bodies are JSON unless noted.
-Errors: `{"error": "message"}` with a suitable HTTP status code.
+Errors: `{"error": "message"}` with a suitable HTTP status code. Common
+failures also carry `code`, `hint` (actionable fix, Chinese) and `detail`
+(original error); older clients can ignore the extra fields.
 
 ## Auth
 
@@ -12,13 +14,21 @@ cookie is `fragpanel_session` (HttpOnly, SameSite=Lax).
   `200 {"ok": true, "username": "admin", "role": "admin"}` + Set-Cookie.
   Username is optional and defaults to `admin` for existing clients. Unknown
   usernames and wrong passwords both return
-  `401 {"error": "invalid username or password"}`.
+  `401 {"error": "invalid username or password", "code": "invalid_credentials"}`.
+  Repeated failures from the same IP+username are rate limited: after 5
+  failures in 15 minutes, login returns `429` with
+  `code: "login_rate_limited"`, `retryAfterSeconds` and a `Retry-After`
+  header; the lockout escalates 1m → 5m → 15m → 1h and a successful login
+  resets the counter.
 - `POST /api/logout` → `200 {"ok": true}`, clears cookie.
 - `GET /api/me` → `200 {"authenticated": true, "username": "admin",
   "role": "admin"}` or `401`.
 
-Requests without a valid session return `401`. A valid session without the
-required role returns `403 {"error": "forbidden"}`. Roles are looked up for
+Requests without a valid session return `401` with a machine-readable `code`:
+`unauthorized`, `session_expired` (absolute TTL, `sessionTtlHours`) or
+`session_idle_timeout` (idle TTL, default 24h, `sessionIdleTimeoutHours` in
+`settings.json`). A valid session without the required role returns
+`403 {"error": "forbidden", "code": "forbidden"}`. Roles are looked up for
 each request, so role changes and user deletion apply to existing sessions.
 
 On first run, `FRAGPANEL_PASSWORD` seeds the initial `admin` password. If unset,
@@ -52,7 +62,7 @@ API. Usernames are case-sensitive and must be 1–32 characters from
 | --- | --- |
 | Viewer | `GET /api/system`, `GET /api/checklist`, `GET /api/steamcmd`, `GET /api/instances`, `GET /api/instances/{id}`, `GET .../status`, `GET .../logs`, `GET .../files`, `GET .../files/content`, `GET .../plugins`, `GET /api/me`, `POST /api/settings/password` (own password) |
 | Operator | Viewer endpoints plus `POST .../start`, `POST .../stop`, `POST .../restart`, `POST .../update`, `POST .../rcon`, `POST .../command`, `PUT .../files/content`, `PUT /api/instances/{id}`, `POST .../setup`, `POST .../plugins/{name}/enable`, `POST .../plugins/{name}/disable` |
-| Admin | Operator endpoints plus `GET /api/settings`, `PUT /api/settings`, `POST /api/steamcmd/install`, `POST /api/instances`, `DELETE /api/instances/{id}`, `POST /api/instances/quick-create`, `POST .../plugins/metamod/install`, `POST .../plugins/counterstrikesharp/install`, `POST .../plugins/upload`, `DELETE .../plugins/{name}`, and all `/api/users*` endpoints |
+| Admin | Operator endpoints plus `GET /api/settings`, `PUT /api/settings`, `POST /api/steamcmd/install`, `POST /api/instances`, `DELETE /api/instances/{id}`, `POST /api/instances/quick-create`, `POST .../plugins/metamod/install`, `POST .../plugins/counterstrikesharp/install`, `POST .../plugins/upload`, `DELETE .../plugins/{name}`, and all `/api/users*` endpoints, `GET /api/audit` |
 
 Each role includes the endpoints listed for roles below it.
 
@@ -63,7 +73,7 @@ Each role includes the endpoints listed for roles below it.
 
 ## Setup checklist
 
-- `GET /api/checklist` (viewer+) →
+- `GET /api/checklist` (viewer+, cached 10s; `?force=1` bypasses) →
   `{"items": [{"id": "os_arch", "label": "Operating system and architecture", "status": "ok", "detail": "linux/amd64", "hint": ""}]}`.
   Each item has a stable `id`, localized `label`, `detail`, and `hint`, and a
   `status` of `ok`, `warn`, or `fail`. Items cover `os_arch`, `libs32`,
@@ -324,3 +334,12 @@ Install jobs run in the background; `job.state` is
   body `{"backup":{...},"name?","dir?","port?"}` → `201` instance.
   `POST /api/instances/{id}/restore` (admin) body `{"backup":{...}}`
   applies a backup to a stopped instance, keeping its directory.
+
+## Audit log
+
+- `GET /api/audit?limit=100` (admin) → `{"entries": [...]}` newest first
+  (default limit 100, max 1000). Entries carry `time`, `actor`, `role`,
+  `ip`, `action`, `target`, `detail`, `status` and `result`. Login,
+  instance lifecycle, RCON/command/referee actions, user and settings
+  changes are recorded to `<dataDir>/audit.log` (JSON lines, rotated);
+  passwords and tokens are never written.

@@ -28,7 +28,7 @@ func TestApplySetupUnwritableDirectoryErrorIncludesGuidance(t *testing.T) {
 		t.Fatalf("applySetup() error does not wrap an os.PathError: %v", err)
 	}
 	message := err.Error()
-	for _, expected := range []string{dir, "panel process cannot write there", "/var/lib/fragpanel/<name>", "chown it to the service user", "ReadWritePaths", "systemctl edit fragpanel", "then restart"} {
+	for _, expected := range []string{dir, "面板进程没有写入权限", "/var/lib/fragpanel/<名称>", "chown 给面板服务用户", "ReadWritePaths", "systemctl edit fragpanel", "重启面板"} {
 		if !strings.Contains(message, expected) {
 			t.Errorf("applySetup() error missing %q: %s", expected, message)
 		}

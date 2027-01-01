@@ -18,12 +18,12 @@ import {
   NSwitch,
   NTag,
   NText,
-  useDialog,
   useMessage,
   type DataTableColumns,
 } from 'naive-ui'
 import { AddOutline, CreateOutline, PulseOutline, RefreshOutline, TrashOutline } from '@vicons/ionicons5'
 import { roleAtLeast } from '../api/client'
+import { useUndoable } from '../utils/undo'
 import {
   features2Api,
   type NodeHealth,
@@ -32,7 +32,7 @@ import {
 } from '../api/features2'
 
 const message = useMessage()
-const dialog = useDialog()
+const undoable = useUndoable()
 
 const nodes = ref<PanelNode[]>([])
 const loading = ref(true)
@@ -113,20 +113,18 @@ async function save() {
 }
 
 function onDelete(node: PanelNode) {
-  dialog.error({
-    title: '删除节点',
-    content: `确定要删除节点「${node.name}」吗？只会移除面板中的记录，不会影响该节点上的服务器。`,
-    positiveText: '删除',
-    negativeText: '取消',
-    onPositiveClick: async () => {
-      try {
-        await features2Api.deleteNode(node.id)
-        message.success('节点已删除')
-        await load()
-      } catch (err) {
-        message.error(err instanceof Error ? err.message : '删除节点失败')
-      }
+  // Record-only delete (the node itself is untouched): delayed with undo.
+  const index = nodes.value.findIndex((entry) => entry.id === node.id)
+  nodes.value = nodes.value.filter((entry) => entry.id !== node.id)
+  undoable.schedule({
+    label: `已删除节点「${node.name}」`,
+    execute: () => features2Api.deleteNode(node.id),
+    restore: () => {
+      const next = [...nodes.value]
+      next.splice(Math.min(index, next.length), 0, node)
+      nodes.value = next
     },
+    failureText: '删除节点失败，已恢复',
   })
 }
 
