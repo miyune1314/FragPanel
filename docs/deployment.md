@@ -180,7 +180,7 @@ server {
 
 不想用安装脚本时，可以从 [GitHub Releases](https://github.com/zakonet/FragPanel/releases) 下载对应平台的归档，解压后直接运行 `fragpanel`，用环境变量配置：`FRAGPANEL_ADDR`（默认 `:8080`）、`FRAGPANEL_DATA`（默认 `./data`）、`FRAGPANEL_PASSWORD`（仅首次运行播种 admin 密码，不填则随机生成并打印一次）。Linux 归档里附带 `deploy/fragpanel.service`，手动装 systemd 的步骤见 README 的 Deployment 一节。
 
-Docker 镜像只含面板，不含 SteamCMD、CS2 和 32 位运行库，容器内的一键 SteamCMD 会因为缺 32 位加载器被拒绝；要在容器里跑 CS2 需要自己扩展镜像。细节同样见 README。
+Docker 镜像只含面板二进制，不含 SteamCMD 和 CS2（由面板按需下载到 `/data` 卷里）；amd64 运行时镜像已装 SteamCMD 需要的 32 位运行库（`lib32gcc-s1`、`lib32stdc++6`，并启用 i386 架构），容器内的一键 SteamCMD 不会因缺 32 位加载器被拒绝，其他架构没有这些运行库。Docker 镜像尚未在真机上端到端验证，细节见 README。
 
 ## 第一次登录之后
 

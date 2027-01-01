@@ -122,15 +122,17 @@ docker run -d --name fragpanel \
 
 Set `FRAGPANEL_PASSWORD` in the environment before running the container, or leave it unset and read the generated initial password from `docker logs fragpanel`.
 
-The image contains only the panel: it does not bundle SteamCMD, CS2, or
-the 32-bit libraries SteamCMD needs on Linux (amd64), so the one-click
-SteamCMD download inside the container will report the missing 32-bit
-loader and instance updates will be refused. To run managed SteamCMD and
-CS2 inside the container, extend the image with those libraries (on the
-Debian base: `lib32gcc-s1` and `lib32stdc++6`) and check Valve's current
-CS2 dedicated server requirements. Keep instance directories inside the
-`/data` volume so they persist, and publish the game server's required
-UDP ports separately from the panel's port 8080.
+The image contains only the panel binary: it does not bundle SteamCMD or
+CS2, which the panel downloads into the `/data` volume on demand. On
+amd64 the runtime image installs the 32-bit libraries SteamCMD needs on
+Linux (`lib32gcc-s1` and `lib32stdc++6`, with the i386 architecture
+enabled), so the managed SteamCMD is not blocked by a missing 32-bit
+loader inside the container; other architectures do not get those
+libraries. The Docker image has not yet been verified end to end on a
+real machine, so check Valve's current CS2 dedicated server requirements
+before relying on it. Keep instance directories inside the `/data`
+volume so they persist, and publish the game server's required UDP ports
+separately from the panel's port 8080.
 
 ### systemd
 
