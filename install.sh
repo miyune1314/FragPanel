@@ -70,6 +70,119 @@ if [ "${#port_number}" -gt 5 ] || [ "$port_number" -lt 1 ] || [ "$port_number" -
 fi
 FRAGPANEL_PORT=$port_number
 
+ss_listener_status() {
+	awk -v port="$FRAGPANEL_PORT" '
+		function owner(line, rest, name, found_name, other_name, position, end_position) {
+			if (index(line, "users:") == 0) return "unknown"
+			rest = substr(line, index(line, "users:") + 6)
+			while ((position = index(rest, "\"")) > 0) {
+				rest = substr(rest, position + 1)
+				end_position = index(rest, "\"")
+				if (end_position == 0) break
+				name = substr(rest, 1, end_position - 1)
+				found_name = 1
+				if (name != "fragpanel") other_name = 1
+				rest = substr(rest, end_position + 1)
+			}
+			if (!found_name) return "unknown"
+			if (other_name) return "other"
+			return "fragpanel"
+		}
+		$1 == "LISTEN" {
+			local_address = $4
+			sub(/^.*:/, "", local_address)
+			if (local_address == port) {
+				found = 1
+				state = owner($0)
+				if (state == "other") other = 1
+				if (state == "unknown") unknown = 1
+			}
+		}
+		END {
+			if (!found) print "free"
+			else if (other) print "other"
+			else if (unknown) print "unknown"
+			else print "fragpanel"
+		}
+	'
+}
+
+netstat_listener_status() {
+	awk -v port="$FRAGPANEL_PORT" '
+		function owner(process, rest, item, name, slash, comma, found_name, other_name) {
+			if (process == "" || process == "-") return "unknown"
+			rest = process
+			while (length(rest) > 0) {
+				comma = index(rest, ",")
+				if (comma == 0) {
+					item = rest
+					rest = ""
+				} else {
+					item = substr(rest, 1, comma - 1)
+					rest = substr(rest, comma + 1)
+				}
+				slash = index(item, "/")
+				if (slash == 0) return "unknown"
+				name = substr(item, slash + 1)
+				sub(/^.*\//, "", name)
+				found_name = 1
+				if (name != "fragpanel") other_name = 1
+			}
+			if (!found_name) return "unknown"
+			if (other_name) return "other"
+			return "fragpanel"
+		}
+		$1 ~ /^tcp/ && $6 == "LISTEN" {
+			local_address = $4
+			sub(/^.*:/, "", local_address)
+			if (local_address == port) {
+				found = 1
+				state = owner($7)
+				if (state == "other") other = 1
+				if (state == "unknown") unknown = 1
+			}
+		}
+		END {
+			if (!found) print "free"
+			else if (other) print "other"
+			else if (unknown) print "unknown"
+			else print "fragpanel"
+		}
+	'
+}
+
+# Detect a conflicting TCP listener before installing packages or downloading a release.
+listener_status=free
+if command -v ss >/dev/null 2>&1; then
+	if ss_output=$(ss -tlnp 2>/dev/null); then
+		listener_status=$(printf '%s\n' "$ss_output" | ss_listener_status)
+	elif command -v netstat >/dev/null 2>&1 && netstat_output=$(netstat -tlnp 2>/dev/null); then
+		listener_status=$(printf '%s\n' "$netstat_output" | netstat_listener_status)
+	fi
+elif command -v netstat >/dev/null 2>&1 && netstat_output=$(netstat -tlnp 2>/dev/null); then
+	listener_status=$(printf '%s\n' "$netstat_output" | netstat_listener_status)
+fi
+
+if [ "$listener_status" = other ]; then
+	fatal "TCP 端口 $FRAGPANEL_PORT 已被其他进程占用。请停止占用进程，或更换端口重新安装，例如：
+  curl -fsSL https://raw.githubusercontent.com/zakonet/FragPanel/main/install.sh | sudo env FRAGPANEL_PORT=9090 sh
+查看占用进程：
+  sudo ss -tlnp 'sport = :$FRAGPANEL_PORT'"
+elif [ "$listener_status" = unknown ]; then
+	service_state=
+	if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+		service_state=$(systemctl is-active fragpanel 2>/dev/null || true)
+	fi
+	case "$service_state" in
+		inactive|failed|unknown)
+			fatal "TCP 端口 $FRAGPANEL_PORT 已被占用，且无法确认占用进程是 FragPanel。请停止占用进程，或更换端口重新安装，例如：
+  curl -fsSL https://raw.githubusercontent.com/zakonet/FragPanel/main/install.sh | sudo env FRAGPANEL_PORT=9090 sh
+查看占用进程：
+  sudo ss -tlnp 'sport = :$FRAGPANEL_PORT'"
+			;;
+	esac
+fi
+
 if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
 	fatal "需要 curl 或 wget 才能下载 FragPanel。"
 fi
@@ -249,7 +362,10 @@ then
 	fatal "写入 systemd unit 失败。"
 fi
 chmod 0644 "$unit_path" || fatal "设置 systemd unit 权限失败。"
+systemd_ran=0
+health_ok=1
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+	systemd_ran=1
 	if ! systemctl daemon-reload; then
 		fatal "systemd daemon-reload 失败。"
 	fi
@@ -329,7 +445,11 @@ else
 fi
 printf '云服务器还需在云厂商安全组中放行相应端口。\n'
 
-step "安装完成"
+if [ "$systemd_ran" -eq 1 ] && [ "$health_ok" -eq 0 ]; then
+	step "安装未完成：FragPanel 面板尚未就绪"
+else
+	step "安装完成"
+fi
 host_ip=
 if command -v hostname >/dev/null 2>&1; then
 	host_ip=$(hostname -I 2>/dev/null | awk 'NR == 1 { print $1 }')
@@ -344,5 +464,13 @@ printf '访问地址：http://%s:%s\n' "$host_ip" "$FRAGPANEL_PORT"
 printf '用户名：admin\n'
 if [ -n "$generated_password" ]; then
 	printf '初始密码：%s\n' "$generated_password"
+fi
+if [ "$systemd_ran" -eq 1 ] && [ "$health_ok" -eq 0 ]; then
+	if [ -z "$generated_password" ]; then
+		printf '请从现有配置文件读取初始密码：%s\n' "$env_file"
+	fi
+	printf '安装未完成：FragPanel 在健康检查超时前未就绪，请检查服务日志：\n  journalctl -u fragpanel -n 100 --no-pager\n'
+	printf '常用命令：\n  systemctl status fragpanel\n  systemctl restart fragpanel\n  journalctl -u fragpanel -f\n'
+	exit 1
 fi
 printf '常用命令：\n  systemctl status fragpanel\n  systemctl restart fragpanel\n  journalctl -u fragpanel -f\n'
