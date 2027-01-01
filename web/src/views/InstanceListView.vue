@@ -164,7 +164,7 @@ onBeforeUnmount(() => {
           data-fp-search
           clearable
           placeholder="搜索实例（ / ）"
-          style="width: 200px; max-width: 60vw"
+          class="search-input" style="width: 200px"
         >
           <template #prefix>
             <n-icon><search-outline /></n-icon>
@@ -396,9 +396,36 @@ onBeforeUnmount(() => {
   gap: 16px;
 }
 
-@media (max-width: 560px) {
+@media (max-width: 720px) {
+  .page-head {
+    align-items: stretch;
+  }
   .page-actions {
     width: 100%;
+  }
+  .page-actions .search-input {
+    flex: 1 1 100%;
+    width: 100% !important;
+  }
+  .page-actions .n-button {
+    flex: 1 1 0;
+  }
+  .summary-bar {
+    gap: 4px 8px;
+    font-size: 13px;
+  }
+  .meta-row {
+    gap: 8px;
+  }
+  .meta-row > :first-child {
+    flex-basis: 48px;
+  }
+  .card-foot {
+    flex-wrap: nowrap;
+  }
+  .card-foot > :first-child {
+    flex: 1 1 auto;
+    min-width: 0;
   }
 }
 

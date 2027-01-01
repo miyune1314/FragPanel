@@ -24,6 +24,7 @@ import {
   LogOutOutline,
   MoonOutline,
   PeopleOutline,
+  ServerOutline,
   SettingsOutline,
   SunnyOutline,
 } from '@vicons/ionicons5'
@@ -218,6 +219,7 @@ async function onLogout() {
               <n-button
                 size="small"
                 quaternary
+                class="header-nav"
                 :type="route.name === 'checklist' ? 'primary' : 'default'"
                 @click="router.push('/checklist')"
               >
@@ -230,6 +232,7 @@ async function onLogout() {
                 v-if="roleAtLeast('admin')"
                 size="small"
                 quaternary
+                class="header-nav"
                 :type="route.name === 'users' ? 'primary' : 'default'"
                 @click="router.push('/users')"
               >
@@ -241,6 +244,7 @@ async function onLogout() {
               <n-button
                 size="small"
                 quaternary
+                class="header-nav"
                 :type="route.name === 'settings' ? 'primary' : 'default'"
                 @click="router.push('/settings')"
               >
@@ -315,6 +319,46 @@ async function onLogout() {
               在输入框中打字时快捷键不会触发。
             </n-text>
           </n-modal>
+
+          <nav v-if="showChrome" class="bottom-nav" :class="{ dark: isDark }" aria-label="主导航">
+            <button
+              type="button"
+              class="bottom-nav-item"
+              :class="{ active: route.name === 'instances' || route.name === 'instance-detail' }"
+              @click="router.push('/')"
+            >
+              <n-icon size="22"><server-outline /></n-icon>
+              <span>实例</span>
+            </button>
+            <button
+              type="button"
+              class="bottom-nav-item"
+              :class="{ active: route.name === 'checklist' }"
+              @click="router.push('/checklist')"
+            >
+              <n-icon size="22"><clipboard-outline /></n-icon>
+              <span>部署检查</span>
+            </button>
+            <button
+              v-if="roleAtLeast('admin')"
+              type="button"
+              class="bottom-nav-item"
+              :class="{ active: route.name === 'users' }"
+              @click="router.push('/users')"
+            >
+              <n-icon size="22"><people-outline /></n-icon>
+              <span>用户</span>
+            </button>
+            <button
+              type="button"
+              class="bottom-nav-item"
+              :class="{ active: route.name === 'settings' }"
+              @click="router.push('/settings')"
+            >
+              <n-icon size="22"><settings-outline /></n-icon>
+              <span>设置</span>
+            </button>
+          </nav>
         </n-layout>
       </n-dialog-provider>
     </n-message-provider>
@@ -371,10 +415,70 @@ async function onLogout() {
   }
 }
 
+/* Bottom navigation: phones only, thumb-reachable, safe-area aware. */
+.bottom-nav {
+  display: none;
+}
+@media (max-width: 720px) {
+  .bottom-nav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 1000;
+    display: flex;
+    padding: 4px max(8px, env(safe-area-inset-right, 0px))
+      calc(4px + env(safe-area-inset-bottom, 0px))
+      max(8px, env(safe-area-inset-left, 0px));
+    background: rgba(255, 255, 255, 0.92);
+    border-top: 1px solid rgba(128, 128, 128, 0.22);
+    backdrop-filter: saturate(1.4) blur(12px);
+    -webkit-backdrop-filter: saturate(1.4) blur(12px);
+  }
+  .bottom-nav.dark {
+    background: rgba(24, 24, 28, 0.92);
+  }
+  .bottom-nav-item {
+    flex: 1 1 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-height: 52px;
+    padding: 4px 2px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: inherit;
+    font-size: 11.5px;
+    line-height: 1.2;
+    cursor: pointer;
+    touch-action: manipulation;
+    opacity: 0.62;
+    transition: opacity var(--fp-motion-fast) var(--fp-ease-in-out),
+      background-color var(--fp-motion-fast) var(--fp-ease-in-out);
+  }
+  .bottom-nav-item.active {
+    opacity: 1;
+    color: #18a058;
+    font-weight: 600;
+  }
+  .bottom-nav-item:active {
+    background: rgba(128, 128, 128, 0.14);
+  }
+  /* Header keeps brand/theme/logout; page nav moves to the bottom bar. */
+  .header-nav {
+    display: none !important;
+  }
+}
+
 /* Narrow screens: icon-only nav, brand truncates instead of pushing out. */
 @media (max-width: 720px) {
   .app-header {
-    padding: 0 10px;
+    padding: calc(env(safe-area-inset-top, 0px)) max(10px, env(safe-area-inset-right, 0px)) 0
+      max(10px, env(safe-area-inset-left, 0px));
+    height: calc(52px + env(safe-area-inset-top, 0px));
   }
   .nav-label {
     display: none;
@@ -425,5 +529,9 @@ async function onLogout() {
   border: 1px solid rgba(128, 128, 128, 0.4);
   border-bottom-width: 2px;
   border-radius: 4px;
+}
+@media (max-height: 500px) and (orientation: landscape) and (max-width: 960px) {
+  .app-header { height: calc(44px + env(safe-area-inset-top, 0px)); }
+  .bottom-nav-item { min-height: 44px; flex-direction: row; gap: 6px; font-size: 12.5px; }
 }
 </style>

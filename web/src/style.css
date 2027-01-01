@@ -423,3 +423,201 @@ pre {
     min-height: 36px;
   }
 }
+
+/*
+ * Mobile layout pass (2027-01-01): bottom navigation lives in App.vue;
+ * these rules cover safe areas, near-fullscreen dialogs, tab scrolling,
+ * thumb-sized targets and landscape phones. Nothing here may widen the
+ * page beyond the viewport.
+ */
+:root {
+  --fp-safe-top: env(safe-area-inset-top, 0px);
+  --fp-safe-right: env(safe-area-inset-right, 0px);
+  --fp-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --fp-safe-left: env(safe-area-inset-left, 0px);
+  --fp-bottom-nav-h: 56px;
+}
+
+body {
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+}
+
+/* Landscape notch: keep content clear of the sensor housing. */
+.app-content-inner {
+  padding-left: max(20px, var(--fp-safe-left));
+  padding-right: max(20px, var(--fp-safe-right));
+}
+
+/* Tab bar: momentum scroll, no visible scrollbar, edge fade hints more. */
+body .n-tabs .n-tabs-nav-scroll-content {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scroll-padding-inline: 16px;
+}
+@media (max-width: 720px) {
+  body .n-tabs .n-tabs-nav {
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      #000 14px,
+      #000 calc(100% - 14px),
+      transparent
+    );
+  }
+  body .n-tabs .n-tabs-tab {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+}
+
+/* Tables scroll inside their card with a soft edge hint. */
+body .n-data-table .n-data-table-wrapper {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+@media (max-width: 720px) {
+  body .n-data-table {
+    font-size: 13px;
+  }
+  body .n-data-table .n-data-table-th,
+  body .n-data-table .n-data-table-td {
+    padding: 8px 10px;
+  }
+  body .n-pagination {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+}
+
+/* Dialogs/modals: near-fullscreen sheet on phones, content scrolls,
+   footer actions stay reachable above the home indicator. */
+@media (max-width: 720px) {
+  body .n-modal-container .n-card,
+  body .n-dialog {
+    width: calc(100vw - 16px) !important;
+    max-width: calc(100vw - 16px);
+    max-height: calc(100dvh - 24px - var(--fp-safe-top) - var(--fp-safe-bottom));
+    display: flex;
+    flex-direction: column;
+  }
+  body .n-modal-container .n-card > .n-card__content,
+  body .n-dialog .n-dialog__content {
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+  }
+  body .n-modal-container .n-card > .n-card__footer,
+  body .n-dialog .n-dialog__action {
+    padding-bottom: max(12px, var(--fp-safe-bottom));
+  }
+  body .n-dialog .n-dialog__action {
+    display: flex;
+    gap: 10px;
+  }
+  body .n-dialog .n-dialog__action .n-button {
+    flex: 1 1 0;
+  }
+  /* Fixed-width fields inside stacked forms must not overflow. */
+  body .n-form-item .n-form-item-blank > * {
+    max-width: 100% !important;
+  }
+  body .n-form-item .n-form-item-blank .n-select,
+  body .n-form-item .n-form-item-blank .n-input-number,
+  body .n-form-item .n-form-item-blank .n-date-picker,
+  body .n-form-item .n-form-item-blank .n-time-picker {
+    width: 100% !important;
+  }
+  /* Descriptions: label column shrinks, values wrap anywhere. */
+  body .n-descriptions .n-descriptions-table-header {
+    width: 1%;
+    white-space: nowrap;
+  }
+  /* Toasts clear the notch / bottom nav. */
+  body .n-message-container.n-message-container--top {
+    top: calc(12px + var(--fp-safe-top));
+  }
+  body .n-message-container.n-message-container--bottom {
+    bottom: calc(var(--fp-bottom-nav-h) + var(--fp-safe-bottom) + 12px);
+  }
+  /* Popovers/menus never wider than the screen. */
+  body .n-popover,
+  body .n-dropdown-menu,
+  body .n-base-select-menu,
+  body .n-cascader-menu {
+    max-width: calc(100vw - 16px);
+  }
+  body .n-card > .n-card__header,
+  body .n-card > .n-card__content,
+  body .n-card > .n-card__footer {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+  body .n-card > .n-card__header {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+}
+
+@media (max-width: 720px) {
+  .app-content-inner {
+    padding: 14px max(12px, var(--fp-safe-right))
+      calc(var(--fp-bottom-nav-h) + var(--fp-safe-bottom) + 28px)
+      max(12px, var(--fp-safe-left));
+  }
+}
+
+/* Thumb targets: 44px primary controls on coarse pointers (Apple HIG),
+   smaller but still tappable for dense table/toolbar buttons. */
+@media (pointer: coarse) {
+  body .n-button {
+    min-height: 44px;
+  }
+  body .n-button--small-type,
+  body .n-button.n-button--small {
+    min-height: 40px;
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+  body .n-button--tiny-type,
+  body .n-button.n-button--tiny {
+    min-height: 36px;
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+  body .n-tabs .n-tabs-tab {
+    min-height: 44px;
+    align-items: center;
+  }
+  body .n-input,
+  body .n-base-selection,
+  body .n-input-number {
+    min-height: 44px;
+  }
+  body .n-switch {
+    min-height: 32px;
+  }
+  body .n-checkbox,
+  body .n-radio {
+    min-height: 36px;
+    align-items: center;
+  }
+  body .n-list-item {
+    min-height: 48px;
+  }
+  body .n-upload-dragger {
+    padding-top: 20px;
+    padding-bottom: 20px;
+  }
+}
+
+/* Landscape phones: short viewport, reclaim vertical space. */
+@media (max-height: 500px) and (orientation: landscape) {
+  .app-content-inner {
+    padding-top: 10px;
+  }
+  body .n-modal-container .n-card,
+  body .n-dialog {
+    max-height: calc(100dvh - 12px);
+  }
+}
