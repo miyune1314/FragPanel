@@ -77,6 +77,7 @@ Each role includes the endpoints listed for roles below it.
   `{"items": [{"id": "os_arch", "label": "Operating system and architecture", "status": "ok", "detail": "linux/amd64", "hint": ""}]}`.
   Each item has a stable `id`, localized `label`, `detail`, and `hint`, and a
   `status` of `ok`, `warn`, or `fail`. Items cover `os_arch`, `libs32`,
+  `libicu` (CounterStrikeSharp's .NET dependency; `warn` when missing),
   `steamcmd`, `disk`, `instances`, `gslt`, `rcon`, `ports`, and `firewall`.
   The checklist reports host prerequisites and instance configuration; the
   firewall item is always `warn` because local firewall and cloud security
@@ -94,31 +95,58 @@ Instance object:
   "executable": "",
   "args": ["-dedicated", "-port", "27015", "+map", "de_dust2"],
   "port": 27015,
-  "rconPassword": "secret",
-  "gslt": "",
+  "rconPassword": "",
+  "hasRconPassword": true,
+  "gslt": "***",
+  "hasGslt": true,
   "steamcmdPath": "steamcmd",
+  "vac": true,
+  "insecure": false,
   "status": "stopped",
   "pid": 0,
   "startedAt": null,
   "players": null,
+  "humans": null,
+  "bots": null,
   "maxPlayers": null,
-  "map": null
+  "map": null,
+  "hostname": null,
+  "serverVersion": null,
+  "vacActive": null,
+  "statusUpdatedAt": null,
+  "rconOk": false
 }
 ```
 
 - `status`: `stopped` | `starting` | `running` | `stopping` | `updating`.
-- `players` / `maxPlayers` / `map`: best-effort from RCON `status`, `null`
-  when unknown. List responses may leave them `null`; the detail/status
-  endpoint refreshes them.
+  `starting` means the process is up but RCON `status` has not succeeded
+  yet; the first successful refresh flips it to `running`.
+- `players` / `humans` / `bots` / `maxPlayers` / `map` / `hostname` /
+  `serverVersion` / `vacActive`: best-effort from RCON `status`, `null`
+  when unknown (`players` is the humans+bots total). The list endpoint
+  serves last-known values and refreshes active instances in the
+  background (10s TTL per instance) without blocking on RCON;
+  `GET .../status` refreshes synchronously. A failed refresh keeps the
+  last-known values and sets `rconOk: false`; `statusUpdatedAt` is the
+  last successful refresh time (`null` if none since start).
+- `vac` / `insecure`: the configured VAC switch (`vac: true` is the
+  default; `insecure: true` launches with `-insecure`). `vacActive` is
+  the runtime state parsed from `status` while running.
 - `executable`: empty means auto-detect inside `dir`
   (`game/bin/linuxsteamrt64/cs2`, then `game/cs2.sh`, then `cs2`).
 - `args`: launch arguments; empty means defaults built from port/map/gslt.
-- `rconPassword` is write-only in responses: returned as `""` with
-  `"hasRconPassword": true|false`. Sending `""` on update keeps the old one.
+- Secrets are never returned, to any role: `rconPassword` is always `""`
+  (see `hasRconPassword`), `gslt` is `"***"` when set (see `hasGslt`), and
+  secret values inside `args` (`+rcon_password`, `+sv_setsteamaccount`,
+  `+sv_password`) are `"***"`. On update, sending `""` for `rconPassword`
+  or `"***"` for `gslt` / an args secret keeps the stored value, so an
+  edit form prefilled from a response cannot overwrite secrets with the
+  placeholder; sending a different value (or `""` for `gslt`) changes it.
 
 Endpoints:
 
-- `GET /api/instances` → `{"instances": [Instance, ...]}`
+- `GET /api/instances` → `{"instances": [Instance, ...]}` (last-known
+  status fields; active instances refresh in the background, see above)
 - `POST /api/instances` (admin) body: name, dir, port, rconPassword, gslt,
   executable, args, steamcmdPath (only name/dir required) → `201 Instance`
 - `GET /api/instances/{id}` → `Instance`
@@ -144,8 +172,11 @@ Endpoints:
 ## RCON console
 
 - `POST /api/instances/{id}/rcon` (operator+) body `{"command": "status"}` →
-  `{"output": "..."}`. `409` when the instance is not running,
-  `502` when RCON cannot be reached.
+  `{"output": "..."}`. `409` when the instance is not starting/running,
+  `502` when RCON cannot be reached. Commands longer than 510 bytes are
+  refused locally with `400` (CS2 does not execute them and oversized
+  packets can get the sender IP banned); the same guard applies to every
+  RCON path (`/command`, `/referee`, players, presets, demos, schedules).
 
 ## RCON commands
 
@@ -161,7 +192,7 @@ Endpoints:
   | `say` | `message` | `say "<message>"` |
   | `change_map` | `map` | `changelevel <map>` |
   | `kick` | `player` | `kick "<player>"` |
-  | `ban` | `player`, optional `minutes` (0–43200; default 0) | `banid <minutes> "<player>"` |
+  | `ban` | `player`, optional `minutes` (0–525600; default 0) | `banid <minutes> "<player>"` |
   | `restart_round` | none | `mp_restartgame 1` |
   | `pause` | none | `mp_pause_match` |
   | `unpause` | none | `mp_unpause_match` |
@@ -334,6 +365,81 @@ Install jobs run in the background; `job.state` is
   body `{"backup":{...},"name?","dir?","port?"}` → `201` instance.
   `POST /api/instances/{id}/restore` (admin) body `{"backup":{...}}`
   applies a backup to a stopped instance, keeping its directory.
+
+## Players and bans
+
+- `GET /api/instances/{id}/players` (viewer+) →
+  `{"players": [Player, ...], "running": bool}` parsed from RCON `status`
+  (`running: false` with an empty list when stopped). Player:
+  `{"userId", "name", "steamId", "ping", "loss", "state", "isBot",
+  "connectedSeconds", "address"}`. `steamId` is `""` when the status
+  output carries none — CS2's table has no SteamID column and bots never
+  have one — so such players can be kicked by name but not banned.
+- `POST /api/instances/{id}/players/kick` (operator+) body
+  `{"steamId?", "name?", "reason?"}` → `{"ok": true, "name", "steamId"}`.
+- `POST /api/instances/{id}/players/ban` (operator+) body
+  `{"steamId", "name?", "minutes", "reason?"}` (`minutes` 0–525600,
+  0 = permanent) → `{"ok": true, "ban": Ban, "applied": bool, "message"}`.
+  Bans persist in the data directory and are applied over RCON
+  (`banid ... kick` + `writeid`) when the instance is up. A missing
+  `steamId` returns `400` explaining (in Chinese) that the player has no
+  usable SteamID.
+- `GET /api/instances/{id}/bans` (viewer+) → `{"bans": [Ban, ...]}`
+  (unexpired only). Ban: `{"steamId", "name?", "minutes", "reason?",
+  "bannedAt", "expiresAt?"}`.
+- `POST /api/instances/{id}/players/unban` (operator+) body `{"steamId"}`
+  → `{"ok": true, "steamId", "applied", "message"}`.
+
+## Presets
+
+- `GET /api/presets` (viewer+) → a top-level array (no wrapper object):
+  `[{"key": "competitive", "name": "...", "description": "..."}, ...]`
+  (keys: `competitive`, `casual`, `deathmatch`, `aim`).
+- `POST /api/instances/{id}/preset` (operator+) body `{"preset": "aim"}`
+  writes `game/csgo/cfg/fragpanel-<key>.cfg` and `exec`s it over RCON when
+  the instance is up → `{"ok", "preset", "path", "applied", "message",
+  "note"}`.
+
+## Demos and metrics
+
+- `GET /api/instances/{id}/demos` (viewer+) → `{"demos": [...],
+  "autoRecord": bool}`; `POST .../demos/start` / `.../demos/stop`
+  (operator+) record via RCON; `POST .../demos/auto` body
+  `{"enabled": bool}`; `GET .../demos/{name}/download` (viewer+) streams
+  the `.dem` file; `DELETE .../demos/{name}` (operator+).
+- `GET /api/instances/{id}/metrics?range=live|1h|6h|24h|3d|7d|30d`
+  (viewer+) → `{"samples": [...], "running": bool, "retentionDays",
+  "range"}`. `GET /api/system/metrics` (viewer+) → host CPU/memory/disk
+  snapshot.
+
+## Auto-restart and webhook
+
+- `GET /api/instances/{id}/auto-restart` (viewer+) /
+  `PUT /api/instances/{id}/auto-restart` (operator+) body
+  `{"enabled", "maxRestarts", "windowMinutes"}` → same shape. A crash
+  (including during `starting`) restarts the instance within the budget;
+  manual stops never count as crashes.
+- `GET /api/settings/webhook` / `PUT /api/settings/webhook` (admin),
+  `POST /api/settings/webhook/test` (admin) → `{"ok": true}`.
+
+## Remote nodes
+
+Other FragPanel panels registered for read-only health/instance views.
+Node tokens are write-only: responses carry `hasToken`, never the token.
+
+- `GET /api/nodes` (operator+) → a top-level array (no wrapper object):
+  `[{"id", "name", "url", "hasToken", "createdAt", "lastCheckAt?",
+  "healthy?"}, ...]`.
+- `POST /api/nodes` (admin) body `{"name", "url", "token?"}` → `201` node.
+- `PUT /api/nodes/{nodeId}` (admin) body `{"name", "url", "token?"}` →
+  node (empty `token` keeps the stored one).
+- `DELETE /api/nodes/{nodeId}` (admin) → `{"ok": true}`.
+- `GET /api/nodes/{nodeId}/health` (operator+) →
+  `{"healthy": bool, "version?", "latencyMs", "error?"}` (probes the
+  node's `/healthz`; failures come back as `healthy: false`, not an HTTP
+  error).
+- `GET /api/nodes/{nodeId}/instances` (operator+) → the node's instance
+  list, proxied (`{"instances": [...]}` as that panel returns it).
 
 ## Audit log
 

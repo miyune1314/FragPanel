@@ -36,10 +36,16 @@ watch(
   (show) => {
     if (!show || !props.instance) return
     error.value = ''
-    Object.assign(form, defaultSetupForm(props.instance.name), {
-      gslt: props.instance.gslt,
-      map: props.instance.map ?? 'de_dust2',
-    })
+    Object.assign(
+      form,
+      defaultSetupForm(props.instance.hostname ?? props.instance.name),
+      {
+        // "***" round-trips safely: the backend keeps the stored token.
+        gslt: props.instance.gslt,
+        map: props.instance.map ?? 'de_dust2',
+        vac: props.instance.vac,
+      },
+    )
   },
 )
 

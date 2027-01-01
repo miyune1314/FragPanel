@@ -15,10 +15,59 @@ import (
 
 const maxPacketSize = 4 << 20
 
+// Source RCON packet types. Note that 2 means EXECCOMMAND from the
+// client and AUTH_RESPONSE from the server; direction disambiguates.
+const (
+	typeResponseValue = 0 // SERVERDATA_RESPONSE_VALUE
+	typeExecCommand   = 2 // SERVERDATA_EXECCOMMAND (client -> server)
+	typeAuthResponse  = 2 // SERVERDATA_AUTH_RESPONSE (server -> client)
+	typeAuth          = 3 // SERVERDATA_AUTH
+)
+
+// endMarker is the payload of the packet a Source server sends in
+// reply to an empty SERVERDATA_RESPONSE_VALUE packet (wire body
+// 0x00 0x01 0x00 0x00, less the two terminator bytes DecodePacket
+// strips). It is the only reliable end-of-response signal: a command
+// response may span several packets with no length or last-fragment
+// flag.
+const endMarker = "\x00\x01"
+
+const (
+	// responseIdleTimeout bounds the quiet gap after response output
+	// has started when the server never answers the sentinel packet.
+	// CS2/srcds answer it immediately, so this only fires for
+	// non-conforming servers; without it such a command would block
+	// for the full timeout despite its output having arrived.
+	responseIdleTimeout = 250 * time.Millisecond
+	// sentinelDrainTimeout bounds the wait for the end marker after
+	// the server echoes the empty sentinel packet: the marker follows
+	// immediately on conforming servers, so a short drain keeps a
+	// marker-less server from costing the full idle timeout.
+	sentinelDrainTimeout = 100 * time.Millisecond
+)
+
 // ErrAuthFailed is returned when the server rejects the RCON password.
 // The message is unchanged from earlier versions; callers may now also
 // match it with errors.Is.
 var ErrAuthFailed = errors.New("RCON authentication failed")
+
+// MaxCommandBytes caps one RCON command. CS2 silently does not
+// execute commands longer than about 510 bytes, and oversized
+// packets can get the sender's IP banned by the server, so longer
+// commands are refused locally instead of being sent.
+const MaxCommandBytes = 510
+
+// ErrCommandTooLong is returned (wrapped) when a command exceeds
+// MaxCommandBytes. The message is user-facing Chinese.
+var ErrCommandTooLong = errors.New("RCON 命令过长")
+
+// CheckCommandLength reports whether command may be sent.
+func CheckCommandLength(command string) error {
+	if len(command) > MaxCommandBytes {
+		return fmt.Errorf("%w（%d 字节，上限 %d 字节）：CS2 不会执行超长命令，过大的数据包还可能导致 IP 被封禁，请缩短命令后重试", ErrCommandTooLong, len(command), MaxCommandBytes)
+	}
+	return nil
+}
 
 // Reconnect backoff: after a failed dial, further dial attempts for the
 // same client fail fast until the backoff window passes. The window
@@ -72,20 +121,33 @@ func DecodePacket(data []byte) (Packet, error) {
 }
 
 func readPacket(conn net.Conn) (Packet, error) {
+	packet, _, err := readPacketCounted(conn)
+	return packet, err
+}
+
+// readPacketCounted additionally reports how many bytes were consumed
+// before an error, so callers can tell a clean timeout between
+// packets (connection still in sync) from one mid-packet (the stream
+// can no longer be framed and the connection must be dropped).
+func readPacketCounted(conn net.Conn) (Packet, int, error) {
 	var header [4]byte
-	if _, err := io.ReadFull(conn, header[:]); err != nil {
-		return Packet{}, err
+	read, err := io.ReadFull(conn, header[:])
+	if err != nil {
+		return Packet{}, read, err
 	}
 	n := int(binary.LittleEndian.Uint32(header[:]))
 	if n < 10 || n > maxPacketSize {
-		return Packet{}, fmt.Errorf("invalid RCON packet length %d", n)
+		return Packet{}, read, fmt.Errorf("invalid RCON packet length %d", n)
 	}
 	data := make([]byte, 4+n)
 	copy(data[:4], header[:])
-	if _, err := io.ReadFull(conn, data[4:]); err != nil {
-		return Packet{}, err
+	bodyRead, err := io.ReadFull(conn, data[4:])
+	read += bodyRead
+	if err != nil {
+		return Packet{}, read, err
 	}
-	return DecodePacket(data)
+	packet, err := DecodePacket(data)
+	return packet, read, err
 }
 
 // Client is a single RCON connection. It is safe for concurrent use:
@@ -182,18 +244,30 @@ func (c *Client) ensureConnectedLocked() error {
 func (c *Client) authenticate(password string) error {
 	id := c.nextID
 	c.nextID++
-	if _, err := c.write(Packet{ID: id, Type: 3, Payload: password}); err != nil {
+	if _, err := c.write(Packet{ID: id, Type: typeAuth, Payload: password}); err != nil {
 		return err
 	}
+	// Source/CS2 servers send an empty SERVERDATA_RESPONSE_VALUE
+	// before the SERVERDATA_AUTH_RESPONSE; skip anything that is not
+	// the auth response, bounded by one overall deadline so a server
+	// streaming junk cannot keep this loop alive forever.
+	deadline := time.Now().Add(c.timeout)
 	for {
-		p, err := c.readUntil(c.timeout)
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return errors.New("RCON authentication: timed out")
+		}
+		p, _, err := c.readUntil(remaining)
 		if err != nil {
 			return fmt.Errorf("RCON authentication: %w", err)
+		}
+		if p.Type != typeAuthResponse {
+			continue
 		}
 		if p.ID == -1 {
 			return ErrAuthFailed
 		}
-		if p.ID == id && p.Type == 2 {
+		if p.ID == id {
 			return nil
 		}
 	}
@@ -219,11 +293,11 @@ func (c *Client) write(p Packet) (int, error) {
 	return written, nil
 }
 
-func (c *Client) readUntil(timeout time.Duration) (Packet, error) {
+func (c *Client) readUntil(timeout time.Duration) (Packet, int, error) {
 	if err := c.conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
-		return Packet{}, err
+		return Packet{}, 0, err
 	}
-	return readPacket(c.conn)
+	return readPacketCounted(c.conn)
 }
 
 func (c *Client) Execute(command string) (string, error) {
@@ -239,6 +313,9 @@ func (c *Client) Execute(command string) (string, error) {
 // twice. Once any bytes were sent, failures are reported as-is and the
 // next call reconnects.
 func (c *Client) executeLocked(command string, timeout time.Duration) (string, error) {
+	if err := CheckCommandLength(command); err != nil {
+		return "", err
+	}
 	if timeout <= 0 {
 		timeout = 3 * time.Second
 	}
@@ -268,6 +345,27 @@ func (c *Client) executeLocked(command string, timeout time.Duration) (string, e
 // execOnceLocked sends the command on the current connection. sent
 // reports whether any command bytes reached the socket; dead reports
 // whether the connection must not be reused.
+//
+// End-of-response detection follows the Source RCON mirror trick: an
+// empty SERVERDATA_RESPONSE_VALUE packet is sent right after the
+// command, and the server answers it (empty echo, then an endMarker
+// packet) only after the command's output, which may span several
+// packets. Two tagging styles must both be accepted:
+//
+//   - Classic srcds: output packets carry the command ID, then the
+//     sentinel is echoed and the marker follows under the sentinel ID.
+//   - CS2: packets arriving within one server frame are all answered
+//     under the ID of the last of them, so the command's output itself
+//     arrives under the sentinel ID, followed by the marker under the
+//     same ID. Discarding payload under the sentinel ID (or using an
+//     empty EXECCOMMAND as the sentinel, whose empty answer then
+//     precedes the output) returns "" for every command and leaves
+//     the real output unread in the socket, desyncing the pooled
+//     connection for every later command.
+//
+// A server that never answers the sentinel is handled by a short idle
+// timeout once output has started. Packets with other IDs are
+// leftovers from earlier commands and are ignored.
 func (c *Client) execOnceLocked(command string) (output string, sent bool, dead bool, err error) {
 	if c.nextID > 1_000_000_000 {
 		c.nextID = 1
@@ -276,42 +374,74 @@ func (c *Client) execOnceLocked(command string) (output string, sent bool, dead 
 	c.nextID++
 	sentinelID := c.nextID
 	c.nextID++
-	written, werr := c.write(Packet{ID: commandID, Type: 2, Payload: command})
+	written, werr := c.write(Packet{ID: commandID, Type: typeExecCommand, Payload: command})
 	if werr != nil {
 		return "", written > 0, true, werr
 	}
-	// An empty SERVERDATA_EXECCOMMAND request gives compatible servers a
-	// packet boundary that marks the end of a multi-packet command response.
-	if _, werr := c.write(Packet{ID: sentinelID, Type: 2, Payload: ""}); werr != nil {
+	if _, werr := c.write(Packet{ID: sentinelID, Type: typeResponseValue, Payload: ""}); werr != nil {
 		return "", true, true, werr
 	}
 	var buf bytes.Buffer
 	deadline := time.Now().Add(c.timeout)
+	// gotResponse: at least one packet for this command arrived, so a
+	// quiet gap (or the overall deadline) ends the response instead
+	// of failing it. This also covers legitimately empty output.
+	gotResponse := false
+	// sentinelEchoed: the empty sentinel came back; only the marker
+	// can still follow, so the wait shrinks to a short drain.
+	sentinelEchoed := false
+	lastPacket := time.Now()
 	for {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			if buf.Len() > 0 {
-				// Late packets carry this command's ID and are
+		wait := time.Until(deadline)
+		if gotResponse {
+			quiet := responseIdleTimeout
+			if sentinelEchoed {
+				quiet = sentinelDrainTimeout
+			}
+			if idle := time.Until(lastPacket.Add(quiet)); idle < wait {
+				wait = idle
+			}
+		}
+		if wait <= 0 {
+			if gotResponse {
+				// Late packets carry this command's IDs and are
 				// ignored by the next Execute, so the connection
 				// stays usable.
 				return buf.String(), true, false, nil
 			}
+			// Nothing arrived at all: a late response would desync
+			// the next command, so drop the connection.
 			return "", true, true, errors.New("RCON command timed out")
 		}
-		p, rerr := c.readUntil(remaining)
+		p, consumed, rerr := c.readUntil(wait)
 		if rerr != nil {
-			if ne, ok := rerr.(net.Error); ok && ne.Timeout() && buf.Len() > 0 {
+			var ne net.Error
+			if errors.As(rerr, &ne) && ne.Timeout() && consumed == 0 && gotResponse {
+				// Clean timeout between packets after output
+				// started: the response is complete as far as
+				// this server will send it.
 				return buf.String(), true, false, nil
 			}
-			if errors.Is(rerr, io.EOF) && buf.Len() > 0 {
+			if buf.Len() > 0 && (errors.Is(rerr, io.EOF) || errors.Is(rerr, io.ErrUnexpectedEOF)) {
 				return buf.String(), true, true, nil
 			}
+			// Any other failure (including a timeout mid-packet,
+			// consumed > 0) leaves the stream unframeable.
 			return buf.String(), true, true, rerr
 		}
-		if p.ID == sentinelID {
-			return buf.String(), true, false, nil
+		if p.ID != commandID && p.ID != sentinelID {
+			continue
 		}
-		if p.ID == commandID {
+		gotResponse = true
+		lastPacket = time.Now()
+		switch {
+		case p.ID == sentinelID && p.Payload == endMarker:
+			return buf.String(), true, false, nil
+		case p.ID == sentinelID && p.Payload == "":
+			sentinelEchoed = true
+		default:
+			// Output under either ID (see tagging styles above).
+			sentinelEchoed = false
 			buf.WriteString(p.Payload)
 		}
 	}
@@ -334,17 +464,53 @@ func (c *Client) Close() error {
 // connection instead of dialing per command. The signature and error
 // behaviour are unchanged from the dial-per-command version.
 func Execute(address, password, command string, timeout time.Duration) (string, error) {
+	if err := CheckCommandLength(command); err != nil {
+		return "", err
+	}
 	return defaultPool.execute(address, password, command, timeout)
 }
 
 type Status struct {
+	// Players is humans+bots (the historic total), MaxPlayers the
+	// server cap; Humans/Bots split the total when reported.
 	Players    *int
+	Humans     *int
+	Bots       *int
 	MaxPlayers *int
 	Map        *string
+	// Hostname is the server name from the "hostname:" line.
+	Hostname *string
+	// Version is the first token of the "version:" line, e.g.
+	// "1.40.5.2/14052"; the secure/insecure marker after it feeds
+	// VACActive.
+	Version *string
+	// VACActive reports whether VAC secure mode is active, parsed from
+	// the "secure mode enabled/disabled" marker (or the version
+	// line's secure/insecure token) in the status output.
+	// Nil when the output carries no marker.
+	VACActive *bool
 }
 
+// ParseStatus extracts the display fields from RCON "status" output.
+// It understands both the classic Source layout and CS2's, e.g.:
+//
+//	hostname: My Server
+//	version : 1.40.5.2/14052 1234 secure (secure mode enabled, ...)
+//	map     : de_dust2
+//	players : 3 humans, 2 bots (16 max)
+//
+// Unknown or missing lines leave the corresponding fields nil.
 func ParseStatus(output string) Status {
 	var result Status
+	lower := strings.ToLower(output)
+	switch {
+	case strings.Contains(lower, "secure mode disabled") || strings.Contains(lower, "insecure ("):
+		active := false
+		result.VACActive = &active
+	case strings.Contains(lower, "secure mode enabled") || strings.Contains(lower, "secure ("):
+		active := true
+		result.VACActive = &active
+	}
 	for _, line := range strings.Split(output, "\n") {
 		parts := strings.SplitN(line, ":", 2)
 		if len(parts) != 2 {
@@ -352,6 +518,29 @@ func ParseStatus(output string) Status {
 		}
 		key, value := strings.ToLower(strings.TrimSpace(parts[0])), strings.TrimSpace(parts[1])
 		switch key {
+		case "hostname":
+			if value != "" {
+				hostname := value
+				result.Hostname = &hostname
+			}
+		case "version":
+			fields := strings.Fields(value)
+			if len(fields) > 0 {
+				version := fields[0]
+				result.Version = &version
+			}
+			if result.VACActive == nil {
+				for _, field := range fields {
+					switch strings.ToLower(strings.Trim(field, "(),;")) {
+					case "insecure":
+						active := false
+						result.VACActive = &active
+					case "secure":
+						active := true
+						result.VACActive = &active
+					}
+				}
+			}
 		case "map":
 			fields := strings.Fields(value)
 			if len(fields) > 0 {
@@ -362,8 +551,19 @@ func ParseStatus(output string) Status {
 			nums := extractInts(value)
 			if len(nums) > 0 {
 				players := nums[0]
-				if len(nums) >= 3 && strings.Contains(strings.ToLower(value), "bot") {
-					players += nums[1]
+				lowerValue := strings.ToLower(value)
+				if strings.Contains(lowerValue, "human") {
+					humans := nums[0]
+					result.Humans = &humans
+				}
+				if len(nums) >= 3 && strings.Contains(lowerValue, "bot") {
+					bots := nums[1]
+					result.Bots = &bots
+					players += bots
+					if result.Humans == nil {
+						humans := nums[0]
+						result.Humans = &humans
+					}
 				}
 				result.Players = &players
 				if strings.Contains(value, "(") && len(nums) >= 2 {

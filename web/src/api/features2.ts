@@ -1,4 +1,8 @@
-import { ApiError } from './client'
+import {
+  ApiError,
+  localizeErrorMessage,
+  noteRequestOutcome,
+} from './client'
 
 /**
  * API for the second wave of features (players, match presets, demos,
@@ -19,13 +23,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       },
     })
   } catch {
+    noteRequestOutcome(false)
     throw new ApiError(0, '无法连接服务器，请确认 FragPanel 正在运行')
   }
+  noteRequestOutcome(true)
   if (!res.ok) {
     let message = `请求失败（HTTP ${res.status}）`
     try {
       const body = (await res.json()) as { error?: string }
-      if (body.error) message = body.error
+      if (body.error) message = localizeErrorMessage(body.error)
     } catch {
       // Non-JSON error body; keep the generic message.
     }
@@ -68,9 +74,17 @@ function asArray<T>(body: unknown, keys: string[]): T[] {
 // --- Players -------------------------------------------------------------
 
 export interface Player {
+  /** Server slot id from RCON status; stable row key while connected. */
+  userId: number
   name: string
+  /** Empty for bots and for players whose SteamID is not known yet. */
   steamId: string
   ping: number | null
+  /** Packet loss percent from RCON status. */
+  loss: number | null
+  /** Connection state, e.g. "active" / "challenging" / "connecting". */
+  state: string
+  isBot: boolean
   connectedSeconds: number | null
   address: string
 }
@@ -322,13 +336,15 @@ export const features2Api = {
     const res = await fetch(
       `${inst(id)}/demos/${encodeURIComponent(name)}/download`,
     ).catch(() => {
+      noteRequestOutcome(false)
       throw new ApiError(0, '无法连接服务器，请确认 FragPanel 正在运行')
     })
+    noteRequestOutcome(true)
     if (!res.ok) {
       let message = `请求失败（HTTP ${res.status}）`
       try {
         const body = (await res.json()) as { error?: string }
-        if (body.error) message = body.error
+        if (body.error) message = localizeErrorMessage(body.error)
       } catch {
         // keep generic message
       }

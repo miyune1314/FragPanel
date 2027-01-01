@@ -7,6 +7,8 @@ import {
   NInputNumber,
   NSelect,
   NSpace,
+  NSwitch,
+  NText,
 } from 'naive-ui'
 import { RefreshOutline } from '@vicons/ionicons5'
 import { GAME_MODES, MAP_OPTIONS } from '../api/client'
@@ -73,6 +75,14 @@ function regenerateRcon() {
         </template>
         重新生成
       </n-button>
+    </n-space>
+  </n-form-item>
+  <n-form-item label="VAC" path="vac">
+    <n-space align="center" :size="10">
+      <n-switch v-model:value="model.vac" />
+      <n-text depth="3" style="font-size: 12.5px">
+        {{ model.vac ? '开启 VAC 反作弊保护' : '关闭后以 -insecure 启动，不受 VAC 保护' }}（重启实例生效）
+      </n-text>
     </n-space>
   </n-form-item>
   <n-form-item v-if="showGslt" label="GSLT" path="gslt">

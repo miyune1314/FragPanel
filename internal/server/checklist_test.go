@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -41,7 +42,7 @@ func TestChecklistContentsAndInstanceConfiguration(t *testing.T) {
 		if err := json.Unmarshal(response.Body.Bytes(), &raw); err != nil {
 			t.Fatal(err)
 		}
-		wantIDs := []string{"os_arch", "libs32", "steamcmd", "disk", "instances", "gslt", "rcon", "ports", "firewall"}
+		wantIDs := []string{"os_arch", "libs32", "libicu", "steamcmd", "disk", "instances", "gslt", "rcon", "ports", "firewall"}
 		if len(body.Items) != len(wantIDs) {
 			t.Fatalf("checklist has %d items, want %d", len(body.Items), len(wantIDs))
 		}
@@ -237,5 +238,22 @@ func TestChecklistCacheAndForce(t *testing.T) {
 	app.invalidateChecklistCache()
 	if got := app.checklistItemsCached(false); statusOf(got) != "ok" {
 		t.Errorf("after invalidate instances = %q, want ok", statusOf(got))
+	}
+}
+
+func TestFindLibICU(t *testing.T) {
+	dir := t.TempDir()
+	original := libICUSearchDirs
+	libICUSearchDirs = []string{dir}
+	defer func() { libICUSearchDirs = original }()
+	if got := findLibICU(); got != "" {
+		t.Fatalf("findLibICU on empty dir = %q", got)
+	}
+	want := filepath.Join(dir, "libicuuc.so.74")
+	if err := os.WriteFile(want, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got := findLibICU(); got != want {
+		t.Fatalf("findLibICU = %q, want %q", got, want)
 	}
 }

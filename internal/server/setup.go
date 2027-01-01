@@ -22,6 +22,8 @@ type setupInput struct {
 	ServerPassword string  `json:"serverPassword"`
 	GameType       int     `json:"gameType"`
 	GameMode       int     `json:"gameMode"`
+	// VAC is the VAC switch; nil keeps the current/default (on).
+	VAC *bool `json:"vac"`
 }
 
 var validMapName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -96,8 +98,17 @@ func (s *Server) applySetup(item instance.Instance, input setupInput) (instance.
 	if err := validateSetup(input); err != nil {
 		return instance.Instance{}, err
 	}
-	item.GSLT = cleanConfigValue(input.GSLT)
-	if input.RCONPassword != nil {
+	// The setup form is prefilled from the redacted API response:
+	// "***" means the stored secret is unchanged, so keep it (and
+	// let setupArgs embed the real value) instead of persisting
+	// the placeholder.
+	if cleanConfigValue(input.GSLT) != instance.RedactedPlaceholder {
+		item.GSLT = cleanConfigValue(input.GSLT)
+	}
+	if input.VAC != nil {
+		item.Insecure = !*input.VAC
+	}
+	if input.RCONPassword != nil && cleanConfigValue(*input.RCONPassword) != instance.RedactedPlaceholder {
 		item.RCONPassword = cleanConfigValue(*input.RCONPassword)
 	}
 	if err := os.MkdirAll(item.Dir, 0750); err != nil {
@@ -163,6 +174,7 @@ func (s *Server) quickCreateInstance(w http.ResponseWriter, r *http.Request) {
 		ServerPassword string   `json:"serverPassword"`
 		GameType       int      `json:"gameType"`
 		GameMode       int      `json:"gameMode"`
+		VAC            *bool    `json:"vac"`
 		Install        bool     `json:"install"`
 	}
 	if err := decodeJSON(r, &input); err != nil {
@@ -172,7 +184,7 @@ func (s *Server) quickCreateInstance(w http.ResponseWriter, r *http.Request) {
 	setup := setupInput{
 		Hostname: input.Hostname, Map: input.Map, MaxPlayers: input.MaxPlayers,
 		GSLT: input.GSLT, RCONPassword: input.RCONPassword,
-		ServerPassword: input.ServerPassword, GameType: input.GameType, GameMode: input.GameMode,
+		ServerPassword: input.ServerPassword, GameType: input.GameType, GameMode: input.GameMode, VAC: input.VAC,
 	}
 	if err := validateSetup(setup); err != nil {
 		writeCodedError(w, http.StatusBadRequest, "invalid_request", err.Error(), "")

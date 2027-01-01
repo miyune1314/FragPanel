@@ -21,9 +21,9 @@ ARG TARGETARCH
 RUN if [ "$TARGETARCH" = "amd64" ]; then dpkg --add-architecture i386; fi \
     && apt-get update \
     && if [ "$TARGETARCH" = "amd64" ]; then \
-        apt-get install -y --no-install-recommends ca-certificates lib32gcc-s1 lib32stdc++6; \
+        apt-get install -y --no-install-recommends ca-certificates lib32gcc-s1 lib32stdc++6 libicu-dev; \
     else \
-        apt-get install -y --no-install-recommends ca-certificates; \
+        apt-get install -y --no-install-recommends ca-certificates libicu-dev; \
     fi \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system fragpanel \

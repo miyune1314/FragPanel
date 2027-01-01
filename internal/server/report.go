@@ -44,7 +44,7 @@ func (s *Server) buildReportText(generatedAt time.Time) string {
 	items := s.manager.List()
 	running := 0
 	for _, item := range items {
-		if item.Status == "running" {
+		if item.Active() {
 			running++
 		}
 	}

@@ -54,7 +54,9 @@ async function load(silent = false) {
 
 onMounted(() => {
   void load()
-  timer = window.setInterval(() => void load(true), 15000)
+  timer = window.setInterval(() => {
+    if (!document.hidden) void load(true)
+  }, 15000)
 })
 
 onBeforeUnmount(() => window.clearInterval(timer))

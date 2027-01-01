@@ -1,6 +1,9 @@
 package process
 
 import (
+	"encoding/binary"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	runtimepkg "runtime"
@@ -9,6 +12,7 @@ import (
 	"time"
 
 	"github.com/zakonet/FragPanel/internal/instance"
+	"github.com/zakonet/FragPanel/internal/rcon"
 	"github.com/zakonet/FragPanel/internal/store"
 )
 
@@ -43,7 +47,9 @@ func TestStartStopLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if started.Status != "running" || started.PID == 0 || started.StartedAt == nil {
+	// Start reports "starting" until the first RCON status succeeds;
+	// this fake server has no RCON, so it stays starting.
+	if started.Status != "starting" || started.PID == 0 || started.StartedAt == nil {
 		t.Fatalf("unexpected start response: %#v", started)
 	}
 	lines, updates, err := manager.Subscribe(item.ID, 1000)
@@ -266,5 +272,256 @@ func TestSteamCMDUpdateArgsOrder(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("steamCMDUpdateArgs = %v, want %v", got, want)
 		}
+	}
+}
+
+// fakeRCONServer speaks just enough Source RCON for RefreshStatus:
+// auth, then each command answered CS2-style (output under the
+// sentinel ID, then the end marker). statusOutput is returned for
+// every command; close the listener to simulate RCON going away.
+func fakeRCONServer(t *testing.T, statusOutput string) (port int, closeFn func()) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				for {
+					packet, err := readRCONPacket(conn)
+					if err != nil {
+						return
+					}
+					switch packet.Type {
+					case 3: // auth
+						_, _ = conn.Write(rcon.EncodePacket(rcon.Packet{ID: packet.ID, Type: 0}))
+						_, _ = conn.Write(rcon.EncodePacket(rcon.Packet{ID: packet.ID, Type: 2}))
+					case 2: // exec command; sentinel follows
+						sentinel, err := readRCONPacket(conn)
+						if err != nil {
+							return
+						}
+						_, _ = conn.Write(rcon.EncodePacket(rcon.Packet{ID: sentinel.ID, Type: 0, Payload: statusOutput}))
+						_, _ = conn.Write(rcon.EncodePacket(rcon.Packet{ID: sentinel.ID, Type: 0}))
+						_, _ = conn.Write(rcon.EncodePacket(rcon.Packet{ID: sentinel.ID, Type: 0, Payload: "\x00\x01"}))
+					}
+				}
+			}(conn)
+		}
+	}()
+	return listener.Addr().(*net.TCPAddr).Port, func() { _ = listener.Close() }
+}
+
+func readRCONPacket(conn net.Conn) (rcon.Packet, error) {
+	var header [4]byte
+	if _, err := io.ReadFull(conn, header[:]); err != nil {
+		return rcon.Packet{}, err
+	}
+	n := int(binary.LittleEndian.Uint32(header[:]))
+	data := make([]byte, 4+n)
+	copy(data[:4], header[:])
+	if _, err := io.ReadFull(conn, data[4:]); err != nil {
+		return rcon.Packet{}, err
+	}
+	return rcon.DecodePacket(data)
+}
+
+func TestRefreshStatusStartingToRunningAndLastKnown(t *testing.T) {
+	status := "hostname: Arena\nversion : 1.40.5.2/14052 1 secure (secure mode enabled)\n" +
+		"map     : de_mirage\nplayers : 3 humans, 2 bots (16 max)\n"
+	port, closeServer := fakeRCONServer(t, status)
+	st, err := store.New(filepath.Join(t.TempDir(), "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := NewManager(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := manager.Create(instance.Instance{
+		Name: "refresh", Dir: t.TempDir(), Port: port, RCONPassword: "pw",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.mu.Lock()
+	manager.items[item.ID].instance.Status = "starting"
+	manager.mu.Unlock()
+
+	got, err := manager.RefreshStatus(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "running" || !got.RCONOK || got.StatusUpdatedAt == nil {
+		t.Fatalf("after first status: %#v", got)
+	}
+	if got.Players == nil || *got.Players != 5 || got.Humans == nil || *got.Humans != 3 ||
+		got.Bots == nil || *got.Bots != 2 || got.Map == nil || *got.Map != "de_mirage" ||
+		got.Hostname == nil || *got.Hostname != "Arena" ||
+		got.ServerVersion == nil || *got.ServerVersion != "1.40.5.2/14052" ||
+		got.VACActive == nil || !*got.VACActive {
+		t.Fatalf("parsed status fields: %#v", got)
+	}
+
+	// RCON goes away: last-known values stay, rconOk flips false.
+	closeServer()
+	rcon.CloseAll()
+	got, err = manager.RefreshStatus(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.RCONOK {
+		t.Fatalf("rconOk should be false after failure: %#v", got)
+	}
+	if got.Players == nil || *got.Players != 5 || got.Map == nil || *got.Map != "de_mirage" ||
+		got.Status != "running" || got.StatusUpdatedAt == nil {
+		t.Fatalf("last-known status not kept: %#v", got)
+	}
+}
+
+func TestListTriggersAsyncRefresh(t *testing.T) {
+	port, closeServer := fakeRCONServer(t, "map     : de_dust2\nplayers : 1 humans, 0 bots (10 max)\n")
+	defer closeServer()
+	defer rcon.CloseAll()
+	st, err := store.New(filepath.Join(t.TempDir(), "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := NewManager(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := manager.Create(instance.Instance{
+		Name: "async", Dir: t.TempDir(), Port: port, RCONPassword: "pw",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.mu.Lock()
+	manager.items[item.ID].instance.Status = "starting"
+	manager.mu.Unlock()
+
+	// List itself must not block on RCON; the refresh lands async.
+	_ = manager.List()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got, err := manager.get(item.ID, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Status == "running" && got.Players != nil && *got.Players == 1 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("async refresh never landed: %#v", got)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestUpdatePreservesRedactedSecrets(t *testing.T) {
+	st, err := store.New(filepath.Join(t.TempDir(), "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := NewManager(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := manager.Create(instance.Instance{
+		Name: "secrets", Dir: t.TempDir(), Port: 27015,
+		RCONPassword: "rcon-1", GSLT: "gslt-1",
+		Args: []string{"-dedicated", "+sv_setsteamaccount", "gslt-1", "+rcon_password", "rcon-1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Edit-form round trip: payload built from the redacted response.
+	payload := item
+	payload.Name = "secrets-renamed"
+	payload.GSLT = instance.RedactedPlaceholder
+	payload.RCONPassword = ""
+	payload.Args = item.Public().Args
+	updated, err := manager.Update(item.ID, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.GSLT != "gslt-1" || updated.RCONPassword != "rcon-1" {
+		t.Fatalf("redacted update overwrote secrets: %#v", updated)
+	}
+	if strings.Join(updated.Args, " ") != "-dedicated +sv_setsteamaccount gslt-1 +rcon_password rcon-1" {
+		t.Fatalf("args after redacted update: %v", updated.Args)
+	}
+	// A real change and an explicit clear both pass through.
+	payload = updated
+	payload.GSLT = "gslt-2"
+	payload.Args = []string{"-dedicated", "+sv_setsteamaccount", "gslt-2"}
+	updated, err = manager.Update(item.ID, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.GSLT != "gslt-2" {
+		t.Fatalf("gslt change not stored: %#v", updated)
+	}
+	payload = updated
+	payload.GSLT = ""
+	updated, err = manager.Update(item.ID, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.GSLT != "" {
+		t.Fatalf("gslt clear not stored: %#v", updated)
+	}
+}
+
+func TestNewManagerClearsPersistedRuntimeStatus(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "data")
+	st, err := store.New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := NewManager(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := manager.Create(instance.Instance{Name: "stale", Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.mu.Lock()
+	rt := manager.items[item.ID]
+	players, maxPlayers := 7, 16
+	currentMap := "de_nuke"
+	now := time.Now()
+	rt.instance.Status = "running"
+	rt.instance.Players, rt.instance.MaxPlayers, rt.instance.Map = &players, &maxPlayers, &currentMap
+	rt.instance.StatusUpdatedAt, rt.instance.RCONOK = &now, true
+	if err := manager.persistLocked(); err != nil {
+		manager.mu.Unlock()
+		t.Fatal(err)
+	}
+	manager.mu.Unlock()
+
+	st2, err := store.New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := NewManager(st2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := reloaded.get(item.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "stopped" || got.Players != nil || got.MaxPlayers != nil ||
+		got.Map != nil || got.StatusUpdatedAt != nil || got.RCONOK {
+		t.Fatalf("persisted runtime status resurrected: %#v", got)
 	}
 }

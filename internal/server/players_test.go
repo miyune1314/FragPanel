@@ -29,11 +29,13 @@ func TestParseStatusPlayersClassic(t *testing.T) {
 	}
 	alice := players[0]
 	if alice.Name != "Alice A" || alice.SteamID != "STEAM_1:0:12345678" || alice.Ping != 42 ||
-		alice.ConnectedSeconds != 323 || alice.Address != "192.168.1.2:27005" {
+		alice.ConnectedSeconds != 323 || alice.Address != "192.168.1.2:27005" ||
+		alice.UserID != 2 || alice.Loss != 0 || alice.State != "active" || alice.IsBot {
 		t.Fatalf("alice = %#v", alice)
 	}
 	bot := players[1]
-	if bot.Name != "BOT Bob" || bot.SteamID != "" || bot.Ping != 0 {
+	if bot.Name != "BOT Bob" || bot.SteamID != "" || bot.Ping != 0 ||
+		bot.UserID != 3 || !bot.IsBot || bot.State != "active" {
 		t.Fatalf("bot = %#v", bot)
 	}
 	carol := players[2]
@@ -57,7 +59,8 @@ func TestParseStatusPlayersCS2(t *testing.T) {
 		t.Fatalf("players = %#v, want 2", players)
 	}
 	if players[0].Name != "Alice A" || players[0].Ping != 45 || players[0].ConnectedSeconds != 754 ||
-		players[0].Address != "192.168.1.2:27005" {
+		players[0].Address != "192.168.1.2:27005" || players[0].UserID != 0 ||
+		players[0].Loss != 0 || players[0].State != "active" || players[0].IsBot {
 		t.Fatalf("players[0] = %#v", players[0])
 	}
 	if players[1].Name != "Local Player" || players[1].Address != "" || players[1].ConnectedSeconds != 3605 {
@@ -97,7 +100,10 @@ func TestPlayerCommandValidation(t *testing.T) {
 	if _, err := buildBanCommand("STEAM_1:0:1", -1); err == nil {
 		t.Fatal("negative ban minutes accepted")
 	}
-	if _, err := buildBanCommand("STEAM_1:0:1", 43201); err == nil {
+	if _, err := buildBanCommand("STEAM_1:0:1", 525600); err != nil {
+		t.Fatalf("one-year ban rejected: %v", err)
+	}
+	if _, err := buildBanCommand("STEAM_1:0:1", 525601); err == nil {
 		t.Fatal("oversized ban minutes accepted")
 	}
 	if command, err := buildUnbanCommand("[U:1:42]"); err != nil || command != "removeid [U:1:42]" {
@@ -236,5 +242,19 @@ func TestKickPlayerValidation(t *testing.T) {
 		if recorder.Code != tc.want {
 			t.Fatalf("kick %s status = %d, want %d: %s", tc.body, recorder.Code, tc.want, recorder.Body.String())
 		}
+	}
+}
+
+func TestBanWithoutSteamIDChineseError(t *testing.T) {
+	if _, err := buildBanCommand("", 60); err == nil ||
+		!strings.Contains(err.Error(), "没有可用的 SteamID") {
+		t.Fatalf("empty steamId ban error = %v", err)
+	}
+	app, item := playerTestServer(t)
+	recorder := httptest.NewRecorder()
+	app.banPlayer(recorder, playerRequest(item.ID, `{"steamId":"","name":"BOT Bob","minutes":60}`))
+	if recorder.Code != http.StatusBadRequest ||
+		!strings.Contains(recorder.Body.String(), "没有可用的 SteamID") {
+		t.Fatalf("ban without steamId = %d: %s", recorder.Code, recorder.Body.String())
 	}
 }

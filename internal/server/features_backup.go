@@ -25,6 +25,7 @@ type backupInstance struct {
 	RCONPassword string   `json:"rconPassword"`
 	GSLT         string   `json:"gslt"`
 	SteamCMDPath string   `json:"steamcmdPath"`
+	Insecure     bool     `json:"insecure,omitempty"`
 }
 
 type backupConfigFile struct {
@@ -85,7 +86,7 @@ func (s *Server) getBackup(w http.ResponseWriter, r *http.Request) {
 		Instance: backupInstance{
 			Name: item.Name, Dir: item.Dir, Executable: item.Executable,
 			Args: args, Port: item.Port, RCONPassword: item.RCONPassword,
-			GSLT: item.GSLT, SteamCMDPath: item.SteamCMDPath,
+			GSLT: item.GSLT, SteamCMDPath: item.SteamCMDPath, Insecure: item.Insecure,
 		},
 		ConfigFiles: configFiles,
 		Schedules:   ownSchedules,
@@ -240,7 +241,7 @@ func (s *Server) importBackup(w http.ResponseWriter, r *http.Request) {
 	created, err := s.manager.Create(instance.Instance{
 		Name: name, Dir: dir, Executable: backup.Instance.Executable,
 		Args: args, Port: port, RCONPassword: backup.Instance.RCONPassword,
-		GSLT: backup.Instance.GSLT, SteamCMDPath: backup.Instance.SteamCMDPath,
+		GSLT: backup.Instance.GSLT, SteamCMDPath: backup.Instance.SteamCMDPath, Insecure: backup.Instance.Insecure,
 	})
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -340,6 +341,7 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) {
 	restored.RCONPassword = backup.Instance.RCONPassword
 	restored.GSLT = backup.Instance.GSLT
 	restored.SteamCMDPath = backup.Instance.SteamCMDPath
+	restored.Insecure = backup.Instance.Insecure
 	updated, err := s.manager.UpdateSetup(item.ID, restored)
 	if err != nil {
 		if errors.Is(err, process.ErrNotFound) || errors.Is(err, process.ErrConflict) {

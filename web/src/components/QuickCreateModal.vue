@@ -263,6 +263,9 @@ async function onSubmit() {
           <n-descriptions-item label="GSLT">
             {{ setup.gslt.trim() ? '已填写' : '未填写' }}
           </n-descriptions-item>
+          <n-descriptions-item label="VAC">
+            {{ setup.vac ? '开启' : '关闭（-insecure）' }}
+          </n-descriptions-item>
         </n-descriptions>
 
         <n-checkbox v-model:checked="install" style="margin: 16px 0 12px">

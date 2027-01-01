@@ -197,7 +197,7 @@ func (s *Server) applyPreset(w http.ResponseWriter, r *http.Request) {
 
 	applied := false
 	message := ""
-	if item.Status == "running" {
+	if item.Active() {
 		if _, _, err := s.manager.RCON(item.ID, "exec "+name); err != nil {
 			message = "cfg written but RCON exec failed: " + err.Error()
 		} else {

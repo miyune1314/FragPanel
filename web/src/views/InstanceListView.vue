@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
+  NAlert,
   NButton,
   NCard,
   NEmpty,
@@ -12,14 +13,31 @@ import {
   NSkeleton,
   NSpace,
   NSpin,
+  NTag,
   NText,
   useMessage,
 } from 'naive-ui'
-import { AddOutline, FlashOutline, RefreshOutline, SearchOutline } from '@vicons/ionicons5'
+import {
+  AddOutline,
+  CopyOutline,
+  FlashOutline,
+  RefreshOutline,
+  SearchOutline,
+} from '@vicons/ionicons5'
 import { api, type Instance } from '../api/client'
 import StatusTag from '../components/StatusTag.vue'
+import VacTag from '../components/VacTag.vue'
 import InstanceActions from '../components/InstanceActions.vue'
-import { defineAsyncComponent } from 'vue'
+import { copyToClipboard } from '../utils/clipboard'
+import {
+  connectAddress,
+  connectCommand,
+  formatUptime,
+  isActive,
+  isStale,
+  playersText,
+  staleText,
+} from '../utils/instance'
 // Creation wizards load on demand, not with the list.
 const InstanceFormModal = defineAsyncComponent(
   () => import('../components/InstanceFormModal.vue'),
@@ -33,27 +51,53 @@ const message = useMessage()
 
 const instances = ref<Instance[]>([])
 const loading = ref(true)
+const loadError = ref('')
+const loadedOnce = ref(false)
 const showCreate = ref(false)
 const showQuickCreate = ref(false)
 const query = ref('')
+/** Ticks once a minute so uptime labels stay current between polls. */
+const now = ref(Date.now())
+
 const filtered = computed(() => {
   const needle = query.value.trim().toLowerCase()
   if (!needle) return instances.value
   return instances.value.filter((inst) =>
-    [inst.name, inst.dir, inst.map ?? '', String(inst.port)]
+    [inst.name, inst.hostname ?? '', inst.dir, inst.map ?? '', String(inst.port)]
       .join(' ')
       .toLowerCase()
       .includes(needle),
   )
 })
+
+const summary = computed(() => {
+  const list = instances.value
+  const running = list.filter((i) => i.status === 'running').length
+  const starting = list.filter((i) => i.status === 'starting').length
+  const players = list.reduce((sum, i) => sum + (i.players ?? 0), 0)
+  const humans = list.reduce((sum, i) => sum + (i.humans ?? 0), 0)
+  const bots = list.reduce((sum, i) => sum + (i.bots ?? 0), 0)
+  const splitKnown = list.some((i) => i.humans !== null && i.bots !== null)
+  return { total: list.length, running, starting, players, humans, bots, splitKnown }
+})
+
 let timer: number | undefined
+let clockTimer: number | undefined
 
 async function load(silent = false) {
   if (!silent) loading.value = true
   try {
     instances.value = await api.listInstances()
+    loadError.value = ''
+    loadedOnce.value = true
   } catch (err) {
-    if (!silent) {
+    // A failed first load is an error state, not an empty panel: keep it
+    // distinct from "no instances yet" so we never show the create guide
+    // for what is actually an outage. Silent poll failures keep the last
+    // data; the shell banner covers repeated failures.
+    if (!loadedOnce.value) {
+      loadError.value = err instanceof Error ? err.message : '加载实例列表失败'
+    } else if (!silent) {
       message.error(err instanceof Error ? err.message : '加载实例列表失败')
     }
   } finally {
@@ -68,6 +112,7 @@ function onUpdated(updated: Instance) {
 
 function onCreated(created: Instance) {
   instances.value.push(created)
+  loadedOnce.value = true
   message.success(`实例「${created.name}」已创建`)
 }
 
@@ -80,19 +125,33 @@ function onQuickCreated(created: Instance) {
   void router.push(`/instances/${created.id}`)
 }
 
-function playersText(inst: Instance): string {
-  if (inst.players === null) return '—'
-  return inst.maxPlayers === null
-    ? `${inst.players}`
-    : `${inst.players} / ${inst.maxPlayers}`
+async function copyConnect(inst: Instance) {
+  const command = connectCommand(inst.port)
+  if (await copyToClipboard(command)) {
+    message.success(`已复制连接命令：${command}`)
+  } else {
+    message.error(`复制失败，请手动输入：${command}`)
+  }
+}
+
+function openDetail(inst: Instance) {
+  void router.push(`/instances/${inst.id}`)
 }
 
 onMounted(() => {
   void load()
-  timer = window.setInterval(() => void load(true), 5000)
+  timer = window.setInterval(() => {
+    if (!document.hidden) void load(true)
+  }, 5000)
+  clockTimer = window.setInterval(() => {
+    if (!document.hidden) now.value = Date.now()
+  }, 30000)
 })
 
-onBeforeUnmount(() => window.clearInterval(timer))
+onBeforeUnmount(() => {
+  window.clearInterval(timer)
+  window.clearInterval(clockTimer)
+})
 </script>
 
 <template>
@@ -132,17 +191,45 @@ onBeforeUnmount(() => window.clearInterval(timer))
       </n-space>
     </div>
 
-    <div v-if="loading && instances.length === 0" class="skeleton-grid" aria-hidden="true">
+    <div v-if="loadedOnce && instances.length > 0" class="summary-bar fp-enter">
+      <span>共 <strong>{{ summary.total }}</strong> 个实例</span>
+      <span class="summary-sep" aria-hidden="true">·</span>
+      <span>
+        运行中 <strong>{{ summary.running }}</strong>
+        <template v-if="summary.starting > 0">
+          （启动中 {{ summary.starting }}）
+        </template>
+      </span>
+      <span class="summary-sep" aria-hidden="true">·</span>
+      <span>
+        总玩家 <strong>{{ summary.players }}</strong>
+        <template v-if="summary.splitKnown">
+          （真人 {{ summary.humans }} · BOT {{ summary.bots }}）
+        </template>
+      </span>
+    </div>
+
+    <div v-if="loading && !loadedOnce" class="skeleton-grid" aria-hidden="true">
       <n-skeleton v-for="i in 3" :key="i" height="168px" :sharp="false" />
     </div>
+    <n-alert
+      v-else-if="loadError && !loadedOnce"
+      type="error"
+      :bordered="false"
+      title="加载实例列表失败"
+    >
+      <div>{{ loadError }}</div>
+      <n-button size="small" style="margin-top: 10px" :loading="loading" @click="load()">
+        <template #icon>
+          <n-icon><refresh-outline /></n-icon>
+        </template>
+        重试
+      </n-button>
+    </n-alert>
     <n-spin v-else :show="false">
       <n-empty
-        v-if="!loading && filtered.length === 0"
-        :description="
-          instances.length === 0
-            ? '还没有实例。用「快速创建」向导几步配好一台 CS2 服务器，或手动新建。'
-            : `没有匹配「${query}」的实例。`
-        "
+        v-if="filtered.length === 0 && instances.length === 0"
+        description="还没有实例。用「快速创建」向导几步配好一台 CS2 服务器，或手动新建。"
         style="padding: 64px 0"
       >
         <template #extra>
@@ -154,6 +241,15 @@ onBeforeUnmount(() => window.clearInterval(timer))
           </n-space>
         </template>
       </n-empty>
+      <n-empty
+        v-else-if="filtered.length === 0"
+        :description="`没有匹配「${query}」的实例。`"
+        style="padding: 64px 0"
+      >
+        <template #extra>
+          <n-button type="primary" @click="query = ''">清除搜索</n-button>
+        </template>
+      </n-empty>
 
       <n-grid v-else cols="1 720:2 1080:3" :x-gap="16" :y-gap="16">
         <n-gi
@@ -162,39 +258,96 @@ onBeforeUnmount(() => window.clearInterval(timer))
           class="fp-enter"
           :style="{ '--fp-delay': `${Math.min(index, 8) * 45}ms` }"
         >
-          <n-card size="small" hoverable>
+          <n-card
+            size="small"
+            hoverable
+            class="instance-card"
+            tabindex="0"
+            :title="`打开「${inst.name}」详情`"
+            @click="openDetail(inst)"
+            @keydown.enter="openDetail(inst)"
+          >
             <template #header>
-              <n-space align="center" :size="10">
-                <span class="instance-name">{{ inst.name }}</span>
+              <div class="card-head">
+                <span class="instance-name" :title="inst.name">{{ inst.name }}</span>
                 <status-tag :status="inst.status" />
-              </n-space>
+                <vac-tag :instance="inst" />
+              </div>
             </template>
             <div class="meta">
-              <div class="meta-row">
-                <n-text depth="3">目录</n-text>
-                <span class="mono meta-value" :title="inst.dir">{{ inst.dir }}</span>
+              <div v-if="inst.hostname" class="meta-row">
+                <n-text depth="3">服务器名</n-text>
+                <span class="meta-value" :title="inst.hostname">
+                  {{ inst.hostname }}
+                </span>
               </div>
               <div class="meta-row">
-                <n-text depth="3">端口</n-text>
-                <span class="mono">{{ inst.port }}</span>
+                <n-text depth="3">地图</n-text>
+                <span class="mono meta-value" :title="inst.map ?? undefined">
+                  {{ inst.map ?? '—' }}
+                </span>
+                <n-tag
+                  v-if="isStale(inst)"
+                  type="warning"
+                  size="small"
+                  :bordered="false"
+                >
+                  数据可能已过期
+                </n-tag>
               </div>
               <div class="meta-row">
                 <n-text depth="3">玩家</n-text>
                 <span>{{ playersText(inst) }}</span>
               </div>
+              <div v-if="isActive(inst)" class="meta-row">
+                <n-text depth="3">运行时长</n-text>
+                <span>{{ formatUptime(inst.startedAt, now) }}</span>
+              </div>
               <div class="meta-row">
-                <n-text depth="3">地图</n-text>
-                <span class="mono">{{ inst.map ?? '—' }}</span>
+                <n-text depth="3">连接</n-text>
+                <span class="mono meta-value">{{ connectAddress(inst.port) }}</span>
+                <n-button
+                  size="tiny"
+                  quaternary
+                  type="primary"
+                  title="复制 connect 连接命令"
+                  @click.stop="copyConnect(inst)"
+                >
+                  <template #icon>
+                    <n-icon><copy-outline /></n-icon>
+                  </template>
+                  复制
+                </n-button>
+              </div>
+              <n-text
+                v-if="inst.status === 'starting'"
+                type="warning"
+                style="font-size: 12.5px"
+              >
+                服务器进程已启动，正在等待 RCON 响应…
+              </n-text>
+              <n-text
+                v-else-if="isStale(inst)"
+                type="warning"
+                style="font-size: 12.5px"
+              >
+                {{ staleText(inst) }}
+              </n-text>
+              <div class="meta-row meta-dir">
+                <n-text depth="3">目录</n-text>
+                <n-text depth="3" class="mono meta-value" :title="inst.dir">
+                  {{ inst.dir }}
+                </n-text>
               </div>
             </div>
             <template #footer>
-              <div class="card-foot">
+              <div class="card-foot" @click.stop>
                 <instance-actions :instance="inst" @updated="onUpdated" />
                 <n-button
                   size="small"
                   quaternary
                   type="primary"
-                  @click="router.push(`/instances/${inst.id}`)"
+                  @click="openDetail(inst)"
                 >
                   详情
                 </n-button>
@@ -221,7 +374,20 @@ onBeforeUnmount(() => window.clearInterval(timer))
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px;
-  margin-bottom: 20px;
+  margin-bottom: 16px;
+}
+
+.summary-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: baseline;
+  font-size: 13.5px;
+  margin-bottom: 16px;
+}
+
+.summary-sep {
+  opacity: 0.45;
 }
 
 .skeleton-grid {
@@ -242,9 +408,31 @@ onBeforeUnmount(() => window.clearInterval(timer))
   font-weight: 600;
 }
 
+.instance-card {
+  cursor: pointer;
+  height: 100%;
+}
+
+.instance-card:focus-visible {
+  outline: 2px solid #18a058;
+  outline-offset: 2px;
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
 .instance-name {
   font-size: 15px;
   font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .meta {
@@ -256,17 +444,25 @@ onBeforeUnmount(() => window.clearInterval(timer))
 
 .meta-row {
   display: flex;
+  align-items: center;
   gap: 12px;
+  min-width: 0;
 }
 
 .meta-row > :first-child {
-  flex: 0 0 36px;
+  flex: 0 0 52px;
 }
 
 .meta-value {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
+}
+
+.meta-dir {
+  font-size: 12px;
+  margin-top: 2px;
 }
 
 .card-foot {

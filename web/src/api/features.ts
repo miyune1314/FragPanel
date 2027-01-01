@@ -1,4 +1,9 @@
-import { ApiError, type Instance } from './client'
+import {
+  ApiError,
+  localizeErrorMessage,
+  noteRequestOutcome,
+  type Instance,
+} from './client'
 
 /**
  * API for the extended instance features (clone, schedules, log search,
@@ -17,13 +22,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       },
     })
   } catch {
+    noteRequestOutcome(false)
     throw new ApiError(0, '无法连接服务器，请确认 FragPanel 正在运行')
   }
+  noteRequestOutcome(true)
   if (!res.ok) {
     let message = `请求失败（HTTP ${res.status}）`
     try {
       const body = (await res.json()) as { error?: string }
-      if (body.error) message = body.error
+      if (body.error) message = localizeErrorMessage(body.error)
     } catch {
       // Non-JSON error body; keep the generic message.
     }
@@ -281,7 +288,7 @@ export const featuresApi = {
       let message = `请求失败（HTTP ${res.status}）`
       try {
         const body = (await res.json()) as { error?: string }
-        if (body.error) message = body.error
+        if (body.error) message = localizeErrorMessage(body.error)
       } catch {
         // keep generic message
       }

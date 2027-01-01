@@ -279,7 +279,7 @@ func (s *Server) refereeStatus(w http.ResponseWriter, r *http.Request) {
 		mapManagerError(w, err)
 		return
 	}
-	if item.Status != "running" {
+	if !item.Active() {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"running": false,
 			"cvars":   map[string]string{},

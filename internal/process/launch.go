@@ -66,6 +66,25 @@ func serverEnv(dir string, base []string) []string {
 	return append(env, "LD_LIBRARY_PATH="+strings.Join(parts, string(os.PathListSeparator)))
 }
 
+// applyVACArg enforces the instance VAC switch on the launch arguments:
+// insecure instances get exactly one -insecure (VAC off), secured
+// instances have any hand-written -insecure stripped so the switch in
+// the panel is the single source of truth. The input slice is not
+// modified.
+func applyVACArg(args []string, insecure bool) []string {
+	out := make([]string, 0, len(args)+1)
+	for _, arg := range args {
+		if arg == "-insecure" {
+			continue
+		}
+		out = append(out, arg)
+	}
+	if insecure {
+		out = append(out, "-insecure")
+	}
+	return out
+}
+
 // steamCMDDir resolves the directory that contains the SteamCMD install
 // (with its linux32/linux64 subdirectories) for an instance, preferring an
 // explicitly configured path over the panel-managed install.

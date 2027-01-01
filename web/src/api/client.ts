@@ -17,14 +17,35 @@ export interface Instance {
   /** Write-only: always "" in responses, see hasRconPassword. */
   rconPassword: string
   hasRconPassword: boolean
+  /** "***" when a GSLT is set (safe to send back unchanged), "" otherwise. */
   gslt: string
+  hasGslt: boolean
   steamcmdPath: string
+  /** Configured VAC switch (true = VAC on, the default). */
+  vac: boolean
+  /** Mirror of `vac` inverted; this is what create/update payloads take. */
+  insecure: boolean
   status: InstanceStatus
   pid: number
   startedAt: string | null
   players: number | null
+  /** Split of `players` when RCON status reports them; null = unknown. */
+  humans: number | null
+  bots: number | null
   maxPlayers: number | null
   map: string | null
+  /** Runtime hostname / version from RCON status; null = unknown. */
+  hostname: string | null
+  serverVersion: string | null
+  /** Runtime VAC state from RCON status; null = unknown. */
+  vacActive: boolean | null
+  /** Last successful RCON status refresh; null if none since start. */
+  statusUpdatedAt: string | null
+  /**
+   * Whether the most recent RCON refresh succeeded. false while running
+   * means players/map are last-known (stale) values.
+   */
+  rconOk: boolean
 }
 
 export interface InstanceInput {
@@ -36,6 +57,8 @@ export interface InstanceInput {
   executable: string
   args: string[]
   steamcmdPath: string
+  /** true launches with -insecure (VAC off). Omit to keep the default. */
+  insecure?: boolean
 }
 
 export interface SystemInfo {
@@ -68,6 +91,8 @@ export interface SetupInput {
   serverPassword: string
   gameType: number
   gameMode: number
+  /** VAC switch; omit to keep the current/default (on). */
+  vac?: boolean
 }
 
 export interface QuickCreateInput extends InstanceInput, SetupInput {
@@ -110,6 +135,8 @@ export interface GameModeOption {
   value: string
   gameType: number
   gameMode: number
+  /** VAC switch; omit to keep the current/default (on). */
+  vac?: boolean
 }
 
 export const GAME_MODES: GameModeOption[] = [
@@ -267,6 +294,90 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Common backend error strings (English) mapped to Chinese for display.
+ * Unknown messages pass through unchanged; prefix entries keep the
+ * backend's trailing detail (e.g. the plugin name).
+ */
+const ERROR_MESSAGES: Record<string, string> = {
+  'instance not found': '实例不存在（可能已被删除）',
+  'instance is not running': '实例未运行',
+  'instance state does not allow this operation': '实例当前状态不允许此操作',
+  'instance must be stopped to restore': '恢复备份前需先停止实例',
+  'invalid JSON body': '请求数据格式不正确',
+  'invalid command parameters': '命令参数不正确',
+  'invalid referee parameters': '裁判参数不正确',
+  'command is required': '请输入命令',
+  'name is required': '请输入名称',
+  'dir is required': '请输入安装目录',
+  'port must be between 1 and 65535': '端口需在 1–65535 之间',
+  'no free port available': '没有可用的空闲端口',
+  'invalid username or password': '用户名或密码不正确',
+  'invalid current password': '当前密码不正确',
+  'session expired, please log in again': '登录已过期，请重新登录',
+  'session timed out due to inactivity, please log in again':
+    '长时间未操作，登录已失效，请重新登录',
+  forbidden: '当前角色没有权限执行此操作',
+  'not found': '请求的资源不存在',
+  'method not allowed': '不支持的请求方式',
+  'player not found': '玩家不存在（可能已离开服务器）',
+  'steamId is invalid': 'SteamID 无效',
+  'demo not found': 'Demo 文件不存在',
+  'file not found': '文件不存在',
+  'plugin not found': '插件不存在',
+  'plugin not installed': '插件未安装',
+  'plugin already exists in destination': '目标位置已存在同名插件',
+  'a plugin install job is already running for this instance':
+    '该实例已有插件安装任务在运行',
+  'invalid plugin name': '插件名称无效',
+  'plugin upload must be a .zip file': '插件包必须是 .zip 文件',
+  'plugin zip is empty': '插件包是空的',
+  'schedule not found': '定时任务不存在',
+  'node not found': '节点不存在',
+  'remote node request timed out': '远程节点请求超时',
+  'cannot delete yourself': '不能删除自己的账号',
+  'cannot delete the last admin': '不能删除最后一个管理员',
+  'cannot demote the last admin': '不能降级最后一个管理员',
+  'new password must be at least 6 characters': '新密码至少需要 6 个字符',
+  'password must be between 6 and 72 bytes': '密码长度需在 6–72 字节之间',
+}
+
+const ERROR_PREFIXES: [string, string][] = [
+  ['plugin already exists: ', '插件已存在：'],
+  ['invalid plugin zip: ', '插件包无效：'],
+  ['remote node request failed: ', '远程节点请求失败：'],
+]
+
+export function localizeErrorMessage(message: string): string {
+  const exact = ERROR_MESSAGES[message]
+  if (exact) return exact
+  for (const [prefix, label] of ERROR_PREFIXES) {
+    if (message.startsWith(prefix)) return label + message.slice(prefix.length)
+  }
+  return message
+}
+
+/**
+ * Panel connectivity, fed by every API request helper: consecutive
+ * network failures (fetch itself rejecting) flip `offline` so the shell
+ * can show a banner instead of silently serving stale data. Any HTTP
+ * response at all — even an error — proves the panel is reachable.
+ */
+export const connectionState = reactive({
+  offline: false,
+  failures: 0,
+})
+
+export function noteRequestOutcome(reachable: boolean) {
+  if (reachable) {
+    connectionState.failures = 0
+    connectionState.offline = false
+  } else {
+    connectionState.failures += 1
+    if (connectionState.failures >= 2) connectionState.offline = true
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response
   try {
@@ -281,13 +392,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       },
     })
   } catch {
+    noteRequestOutcome(false)
     throw new ApiError(0, '无法连接服务器，请确认 FragPanel 正在运行')
   }
+  noteRequestOutcome(true)
   if (!res.ok) {
     let message = `请求失败（HTTP ${res.status}）`
     try {
       const body = (await res.json()) as { error?: string }
-      if (body.error) message = body.error
+      if (body.error) message = localizeErrorMessage(body.error)
     } catch {
       // Non-JSON error body; keep the generic message.
     }
@@ -582,7 +695,7 @@ export function isJobBusy(state: JobState): boolean {
 
 export const STATUS_LABELS: Record<InstanceStatus, string> = {
   stopped: '已停止',
-  starting: '启动中',
+  starting: '启动中/等待 RCON',
   running: '运行中',
   stopping: '停止中',
   updating: '更新中',

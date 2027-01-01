@@ -129,8 +129,16 @@ func TestQuickCreateWritesSafeServerConfig(t *testing.T) {
 	if err != nil || !strings.Contains(string(autoexec), "tv_enable 0") {
 		t.Fatalf("autoexec.cfg = %q, err=%v", autoexec, err)
 	}
-	if strings.Contains(content, "\"\nInjected") || !strings.Contains(created.Body.String(), `"+sv_setsteamaccount","token-1"`) {
-		t.Fatalf("unsafe config or missing launch args: %s / %s", content, created.Body.String())
+	// The response must redact the GSLT in args (viewer-visible),
+	// while the stored instance keeps the real token for launch.
+	if strings.Contains(content, "\"\nInjected") || strings.Contains(created.Body.String(), "token-1") ||
+		!strings.Contains(created.Body.String(), `"+sv_setsteamaccount","***"`) ||
+		!strings.Contains(created.Body.String(), `"hasGslt":true`) {
+		t.Fatalf("unsafe config or unredacted launch args: %s / %s", content, created.Body.String())
+	}
+	stored := app.manager.List()
+	if len(stored) != 1 || stored[0].GSLT != "token-1" {
+		t.Fatalf("stored instances = %#v, want real GSLT kept", stored)
 	}
 	badDir := filepath.Join(t.TempDir(), "bad")
 	bad := apiRequest(handler, cookie, http.MethodPost, "/api/instances/quick-create", fmt.Sprintf(`{"name":"bad","dir":%q,"hostname":"host","map":"../bad","maxPlayers":100}`, badDir))

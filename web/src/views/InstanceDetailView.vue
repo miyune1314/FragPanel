@@ -10,6 +10,7 @@ import {
   NIcon,
   NSpace,
   NSpin,
+  NTag,
   NTabPane,
   NTabs,
   NText,
@@ -19,12 +20,26 @@ import {
 import {
   ArrowBackOutline,
   ColorWandOutline,
+  CopyOutline,
   CreateOutline,
   RefreshOutline,
   TrashOutline,
 } from '@vicons/ionicons5'
 import { api, type Instance } from '../api/client'
 import StatusTag from '../components/StatusTag.vue'
+import VacTag from '../components/VacTag.vue'
+import { copyToClipboard } from '../utils/clipboard'
+import {
+  connectAddress,
+  connectCommand,
+  formatRelativeTime,
+  formatUptime,
+  isActive,
+  isStale,
+  playersText as formatPlayers,
+  staleText,
+  vacMismatch,
+} from '../utils/instance'
 import InstanceActions from '../components/InstanceActions.vue'
 import LogPanel from '../components/LogPanel.vue'
 import AutoRestartSection from '../components/AutoRestartSection.vue'
@@ -70,20 +85,52 @@ const onNarrowChange = (event: MediaQueryListEvent) => {
 }
 narrowQuery.addEventListener('change', onNarrowChange)
 
-const playersText = computed(() => {
-  const inst = instance.value
-  if (!inst || inst.players === null) return '—'
-  return inst.maxPlayers === null
-    ? `${inst.players}`
-    : `${inst.players} / ${inst.maxPlayers}`
-})
+const playersText = computed(() =>
+  instance.value ? formatPlayers(instance.value) : '—',
+)
 
-const startedAtText = computed(() => {
-  const at = instance.value?.startedAt
-  if (!at) return '—'
+/** Ticks so uptime / "x 秒前" labels stay current between polls. */
+const now = ref(Date.now())
+let clockTimer: number | undefined
+
+const uptimeText = computed(() =>
+  instance.value && isActive(instance.value)
+    ? formatUptime(instance.value.startedAt, now.value)
+    : '—',
+)
+
+const statusUpdatedText = computed(() =>
+  formatRelativeTime(instance.value?.statusUpdatedAt ?? null, now.value),
+)
+
+const statusUpdatedTitle = computed(() => {
+  const at = instance.value?.statusUpdatedAt
+  if (!at) return undefined
   const date = new Date(at)
   return Number.isNaN(date.getTime()) ? at : date.toLocaleString('zh-CN')
 })
+
+const rconHealth = computed(() => {
+  const inst = instance.value
+  if (!inst) return { label: '—', type: 'default' as const }
+  if (inst.rconOk) return { label: '正常', type: 'success' as const }
+  if (inst.status === 'starting')
+    return { label: '等待响应', type: 'warning' as const }
+  if (inst.status === 'running')
+    return { label: '无响应', type: 'error' as const }
+  return { label: '未连接', type: 'default' as const }
+})
+
+async function copyConnect() {
+  const inst = instance.value
+  if (!inst) return
+  const command = connectCommand(inst.port)
+  if (await copyToClipboard(command)) {
+    message.success(`已复制连接命令：${command}`)
+  } else {
+    message.error(`复制失败，请手动输入：${command}`)
+  }
+}
 
 async function load(silent = false) {
   if (!silent) loading.value = true
@@ -101,6 +148,7 @@ async function load(silent = false) {
 
 /** Refresh players/map through RCON (only meaningful while running). */
 async function refreshStatus(silent = false) {
+  if (silent && !instance.value) return
   if (!silent) refreshingStatus.value = true
   try {
     instance.value = await api.instanceStatus(props.id)
@@ -158,11 +206,17 @@ watch(
 onMounted(() => {
   void load().then(() => refreshStatus(true))
   // Status endpoint also refreshes players/map via RCON while running.
-  timer = window.setInterval(() => void refreshStatus(true), 10000)
+  timer = window.setInterval(() => {
+    if (!document.hidden) void refreshStatus(true)
+  }, 10000)
+  clockTimer = window.setInterval(() => {
+    if (!document.hidden) now.value = Date.now()
+  }, 15000)
 })
 
 onBeforeUnmount(() => {
   window.clearInterval(timer)
+  window.clearInterval(clockTimer)
   narrowQuery.removeEventListener('change', onNarrowChange)
 })
 </script>
@@ -177,8 +231,24 @@ onBeforeUnmount(() => {
     </n-button>
 
     <n-spin :show="loading" style="margin-top: 16px">
-      <n-alert v-if="loadError" type="error" :bordered="false">
-        {{ loadError }}
+      <n-alert
+        v-if="loadError"
+        type="error"
+        :bordered="false"
+        title="加载实例失败"
+      >
+        <div>{{ loadError }}</div>
+        <n-space :size="8" style="margin-top: 10px">
+          <n-button size="small" :loading="loading" @click="load()">
+            <template #icon>
+              <n-icon><refresh-outline /></n-icon>
+            </template>
+            重试
+          </n-button>
+          <n-button size="small" quaternary @click="router.push('/')">
+            返回实例列表
+          </n-button>
+        </n-space>
       </n-alert>
 
       <template v-else-if="instance">
@@ -216,8 +286,8 @@ onBeforeUnmount(() => {
           </n-space>
         </div>
 
-        <n-card size="small" class="fp-enter" style="margin-bottom: 20px; --fp-delay: 60ms">
-          <template #header>基本信息</template>
+        <n-card size="small" class="fp-enter" style="margin-bottom: 16px; --fp-delay: 40ms">
+          <template #header>实时状态</template>
           <template #header-extra>
             <n-button
               size="small"
@@ -228,9 +298,114 @@ onBeforeUnmount(() => {
               <template #icon>
                 <n-icon><refresh-outline /></n-icon>
               </template>
-              刷新玩家状态
+              刷新状态
             </n-button>
           </template>
+          <n-alert
+            v-if="instance.status === 'starting'"
+            type="warning"
+            :bordered="false"
+            style="margin-bottom: 14px"
+          >
+            启动中/等待 RCON：服务器进程已启动，RCON 尚未响应，地图与玩家数据稍后出现。
+          </n-alert>
+          <n-alert
+            v-else-if="isStale(instance)"
+            type="warning"
+            :bordered="false"
+            style="margin-bottom: 14px"
+          >
+            {{ staleText(instance) }}（最后更新 {{ statusUpdatedText }}）。
+          </n-alert>
+          <div class="status-band">
+            <div class="band-item">
+              <n-text depth="3" class="band-label">状态</n-text>
+              <status-tag :status="instance.status" />
+            </div>
+            <div class="band-item">
+              <n-text depth="3" class="band-label">地图</n-text>
+              <span class="mono band-value" :title="instance.map ?? undefined">
+                {{ instance.map ?? '—' }}
+              </span>
+            </div>
+            <div class="band-item">
+              <n-text depth="3" class="band-label">玩家</n-text>
+              <span class="band-value">{{ playersText }}</span>
+            </div>
+            <div class="band-item">
+              <n-text depth="3" class="band-label">运行时长</n-text>
+              <span class="band-value">{{ uptimeText }}</span>
+            </div>
+            <div class="band-item">
+              <n-text depth="3" class="band-label">VAC</n-text>
+              <span class="band-value">
+                <vac-tag :instance="instance" />
+                <n-text depth="3" style="font-size: 12.5px">
+                  配置{{ instance.vac ? '开' : '关' }}
+                  <template v-if="instance.vacActive !== null">
+                    · 实际{{ instance.vacActive ? '已激活' : '未激活' }}
+                  </template>
+                </n-text>
+              </span>
+              <n-text
+                v-if="vacMismatch(instance)"
+                type="warning"
+                style="font-size: 12.5px"
+              >
+                配置与实际不一致，重启实例后按配置生效。
+              </n-text>
+            </div>
+            <div class="band-item">
+              <n-text depth="3" class="band-label">服务器名</n-text>
+              <span class="band-value" :title="instance.hostname ?? undefined">
+                {{ instance.hostname ?? '—' }}
+              </span>
+            </div>
+            <div class="band-item">
+              <n-text depth="3" class="band-label">版本</n-text>
+              <span class="mono band-value" :title="instance.serverVersion ?? undefined">
+                {{ instance.serverVersion ?? '—' }}
+              </span>
+            </div>
+            <div class="band-item">
+              <n-text depth="3" class="band-label">连接地址</n-text>
+              <span class="band-value">
+                <span class="mono">{{ connectAddress(instance.port) }}</span>
+                <n-button
+                  size="tiny"
+                  quaternary
+                  type="primary"
+                  title="复制 connect 连接命令"
+                  @click="copyConnect"
+                >
+                  <template #icon>
+                    <n-icon><copy-outline /></n-icon>
+                  </template>
+                  复制
+                </n-button>
+              </span>
+            </div>
+            <div class="band-item">
+              <n-text depth="3" class="band-label">数据更新</n-text>
+              <span class="band-value" :title="statusUpdatedTitle">
+                {{ statusUpdatedText }}
+              </span>
+            </div>
+            <div class="band-item">
+              <n-text depth="3" class="band-label">RCON</n-text>
+              <n-tag :type="rconHealth.type" size="small" :bordered="false">
+                {{ rconHealth.label }}
+              </n-tag>
+            </div>
+            <div class="band-item">
+              <n-text depth="3" class="band-label">PID</n-text>
+              <span class="mono band-value">{{ instance.pid || '—' }}</span>
+            </div>
+          </div>
+        </n-card>
+
+        <n-card size="small" class="fp-enter" style="margin-bottom: 20px; --fp-delay: 60ms">
+          <template #header>基本信息（配置）</template>
           <n-descriptions :column="isNarrow ? 1 : 3" label-placement="left">
             <n-descriptions-item label="安装目录">
               <span class="mono">{{ instance.dir }}</span>
@@ -238,23 +413,14 @@ onBeforeUnmount(() => {
             <n-descriptions-item label="端口">
               <span class="mono">{{ instance.port }}</span>
             </n-descriptions-item>
-            <n-descriptions-item label="PID">
-              <span class="mono">{{ instance.pid || '—' }}</span>
-            </n-descriptions-item>
-            <n-descriptions-item label="启动时间">
-              {{ startedAtText }}
-            </n-descriptions-item>
-            <n-descriptions-item label="玩家">
-              {{ playersText }}
-            </n-descriptions-item>
-            <n-descriptions-item label="当前地图">
-              <span class="mono">{{ instance.map ?? '—' }}</span>
+            <n-descriptions-item label="VAC 配置">
+              {{ instance.vac ? '开启' : '关闭（-insecure）' }}
             </n-descriptions-item>
             <n-descriptions-item label="RCON 密码">
               {{ instance.hasRconPassword ? '已设置' : '未设置' }}
             </n-descriptions-item>
             <n-descriptions-item label="GSLT">
-              {{ instance.gslt ? '已设置' : '未设置' }}
+              {{ instance.hasGslt ? '已设置' : '未设置' }}
             </n-descriptions-item>
             <n-descriptions-item label="SteamCMD">
               <span class="mono">{{ instance.steamcmdPath }}</span>
@@ -389,5 +555,35 @@ onBeforeUnmount(() => {
 .args {
   word-break: break-all;
   font-size: 12.5px;
+}
+
+.status-band {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
+  gap: 14px 20px;
+}
+
+.band-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+
+.band-label {
+  font-size: 12px;
+}
+
+.band-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>

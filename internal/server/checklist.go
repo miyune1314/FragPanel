@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
@@ -252,11 +253,33 @@ func (s *Server) checklist(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": s.checklistItemsCached(forceRequested(r))})
 }
 
-// checklistItems builds the 9 deployment checklist entries. Shared by
+// libICUSearchDirs are the usual library directories checked for a
+// libicu shared object. A variable so tests can point it elsewhere.
+var libICUSearchDirs = []string{
+	"/usr/lib/x86_64-linux-gnu",
+	"/lib/x86_64-linux-gnu",
+	"/usr/lib64",
+	"/usr/lib",
+	"/usr/local/lib",
+}
+
+// findLibICU returns the first libicu*.so* found, or "".
+func findLibICU() string {
+	for _, dir := range libICUSearchDirs {
+		matches, err := filepath.Glob(filepath.Join(dir, "libicu*.so*"))
+		if err == nil && len(matches) > 0 {
+			sort.Strings(matches)
+			return matches[0]
+		}
+	}
+	return ""
+}
+
+// checklistItems builds the 10 deployment checklist entries. Shared by
 // the checklist endpoint and the self-check report so both always agree.
 func (s *Server) checklistItems() []checklistItem {
 	items := s.manager.List()
-	result := make([]checklistItem, 0, 9)
+	result := make([]checklistItem, 0, 10)
 	archDetail := runtime.GOOS + "/" + runtime.GOARCH
 	archStatus := "warn"
 	if (runtime.GOOS == "linux" || runtime.GOOS == "windows") && runtime.GOARCH == "amd64" {
@@ -288,6 +311,29 @@ func (s *Server) checklistItems() []checklistItem {
 		}
 	}
 	result = append(result, libsItem)
+
+	// CounterStrikeSharp runs on .NET, which needs libicu for
+	// globalization; without it the plugin host fails to load even
+	// though MetaMod and the game server start fine.
+	icuStatus, icuDetail, icuHint := "warn", "libicu 检测仅适用于 Linux。", "CounterStrikeSharp（.NET）需要 libicu；此平台请按发行版方式确认已安装。"
+	if runtime.GOOS == "linux" {
+		if path := findLibICU(); path != "" {
+			icuStatus, icuDetail, icuHint = "ok", "已检测到 libicu："+path+"（CounterStrikeSharp 依赖）。", ""
+		} else {
+			icuStatus = "warn"
+			icuDetail = "未检测到 libicu，CounterStrikeSharp（.NET 插件框架）将无法加载。"
+			icuHint = "Debian/Ubuntu 执行 sudo apt update && sudo apt install -y libicu-dev；Fedora/RHEL 执行 sudo dnf install -y libicu；Arch 执行 sudo pacman -Sy icu。只用 MetaMod 或不用插件时可忽略。"
+		}
+	}
+	icuItem := checklistItem{ID: "libicu", Label: "libicu（CounterStrikeSharp 依赖）", Status: icuStatus, Detail: icuDetail, Hint: icuHint}
+	if icuStatus != "ok" && runtime.GOOS == "linux" {
+		icuItem.FixCommands = []string{
+			"sudo apt update && sudo apt install -y libicu-dev",
+			"sudo dnf install -y libicu",
+			"sudo pacman -Sy --noconfirm icu",
+		}
+	}
+	result = append(result, icuItem)
 
 	steam := s.steamStatus()
 	steamPath := steam.Path
@@ -493,7 +539,7 @@ func checkInstancePorts(items []instance.Instance) (string, string) {
 			state, status = "端口号无效", "fail"
 		default:
 			if bindErr == nil {
-				if item.Status == "running" {
+				if item.Active() {
 					state = "运行中但端口可绑定（服务端可能未监听）"
 					if status != "fail" {
 						status = "warn"
@@ -501,7 +547,7 @@ func checkInstancePorts(items []instance.Instance) (string, string) {
 				} else {
 					state = "可绑定"
 				}
-			} else if item.Status == "running" {
+			} else if item.Active() {
 				state = "运行中且端口已占用（预期）"
 			} else {
 				state, status = "被其它程序占用", "fail"

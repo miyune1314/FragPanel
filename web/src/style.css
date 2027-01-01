@@ -376,3 +376,50 @@ pre {
     max-width: 100%;
   }
 }
+
+/*
+ * Narrow screens: form labels move above their fields (left labels at
+ * 110px leave too little room for the input itself), and touch targets
+ * grow to a comfortable size.
+ */
+@media (max-width: 560px) {
+  body .n-form-item {
+    flex-direction: column;
+  }
+  body .n-form-item .n-form-item-label {
+    width: auto !important;
+    text-align: left;
+    justify-content: flex-start;
+    padding: 0 0 4px;
+    min-height: 0;
+  }
+  body .n-form-item .n-form-item-blank {
+    width: 100%;
+  }
+  body .n-descriptions .n-descriptions-table-header {
+    white-space: nowrap;
+  }
+}
+
+@media (pointer: coarse) {
+  body .n-button {
+    min-height: 40px;
+  }
+  body .n-button--tiny-type,
+  body .n-button.n-button--tiny {
+    min-height: 32px;
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+  body .n-tabs .n-tabs-tab {
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
+  body .n-input,
+  body .n-base-selection {
+    min-height: 40px;
+  }
+  body .n-data-table .n-button {
+    min-height: 36px;
+  }
+}
