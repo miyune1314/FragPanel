@@ -119,7 +119,7 @@ Endpoints:
   possible, then SIGTERM, then SIGKILL after a grace period)
 - `POST /api/instances/{id}/restart` (operator+) → `Instance`
 - `POST /api/instances/{id}/update` (operator+) → `Instance` (runs SteamCMD
-  `+login anonymous +force_install_dir <dir> +app_update 730 validate +quit`,
+  `+force_install_dir <dir> +login anonymous +app_update 730 validate +quit`,
   output streamed to the instance log; status `updating` meanwhile)
 - `GET /api/instances/{id}/status` → `Instance` with players/map refreshed
   via RCON when running.
