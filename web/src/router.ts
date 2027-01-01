@@ -6,6 +6,7 @@ import InstanceDetailView from './views/InstanceDetailView.vue'
 import SettingsView from './views/SettingsView.vue'
 import ChecklistView from './views/ChecklistView.vue'
 import UsersView from './views/UsersView.vue'
+import PublicStatusView from './views/PublicStatusView.vue'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -21,11 +22,19 @@ const router = createRouter({
     { path: '/checklist', name: 'checklist', component: ChecklistView },
     { path: '/settings', name: 'settings', component: SettingsView },
     { path: '/users', name: 'users', component: UsersView, meta: { adminOnly: true } },
+    {
+      path: '/status/:token',
+      name: 'public-status',
+      component: PublicStatusView,
+      props: true,
+      meta: { public: true },
+    },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
 })
 
 router.beforeEach(async (to) => {
+  if (to.meta.public) return true
   if (!authState.checked) {
     await api.me()
   }

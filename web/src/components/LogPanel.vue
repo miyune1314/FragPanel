@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { NButton, NSpace, NSwitch, NText } from 'naive-ui'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { NButton, NIcon, NInput, NSpace, NSwitch, NText, useMessage } from 'naive-ui'
+import { SearchOutline } from '@vicons/ionicons5'
+import { featuresApi } from '../api/features'
 
 const props = defineProps<{ instanceId: string }>()
 
@@ -13,10 +15,55 @@ interface LogLine {
 
 const MAX_LINES = 2000
 
+const message = useMessage()
+
 const lines = ref<LogLine[]>([])
 const autoScroll = ref(true)
 const connected = ref(false)
 const container = ref<HTMLElement | null>(null)
+const query = ref('')
+const searching = ref(false)
+// Non-null while showing server-side search results instead of the live tail.
+const searchResults = ref<LogLine[] | null>(null)
+
+const visibleLines = computed<LogLine[]>(() => {
+  if (searchResults.value) return searchResults.value
+  const needle = query.value.trim().toLowerCase()
+  if (!needle) return lines.value
+  return lines.value.filter((entry) =>
+    entry.line.toLowerCase().includes(needle),
+  )
+})
+
+const matchText = computed(() => {
+  if (searchResults.value) {
+    return `服务器搜索结果 ${searchResults.value.length} 行`
+  }
+  if (!query.value.trim()) return ''
+  return `匹配 ${visibleLines.value.length} / ${lines.value.length} 行`
+})
+
+async function searchOnServer() {
+  const needle = query.value.trim()
+  if (!needle) {
+    searchResults.value = null
+    return
+  }
+  searching.value = true
+  try {
+    const result = await featuresApi.searchLogs(props.instanceId, needle)
+    searchResults.value = result.lines
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : '搜索失败')
+  } finally {
+    searching.value = false
+  }
+}
+
+function clearSearch() {
+  query.value = ''
+  searchResults.value = null
+}
 
 let source: EventSource | null = null
 let replaying = true
@@ -75,6 +122,7 @@ function disconnect() {
 
 function clear() {
   lines.value = []
+  clearSearch()
 }
 
 watch(autoScroll, (on) => {
@@ -85,6 +133,7 @@ watch(
   () => props.instanceId,
   () => {
     lines.value = []
+    clearSearch()
     connect()
   },
 )
@@ -111,13 +160,43 @@ onBeforeUnmount(() => {
           <n-text depth="3" style="font-size: 13px">自动滚动</n-text>
         </n-space>
       </n-space>
-      <n-button size="small" quaternary @click="clear">清空显示</n-button>
+      <n-space align="center" :size="8">
+        <n-input
+          v-model:value="query"
+          size="small"
+          clearable
+          placeholder="搜索日志（输入即过滤，回车查服务器）"
+          style="width: 300px; max-width: 60vw"
+          @keyup.enter="searchOnServer"
+          @clear="clearSearch"
+        >
+          <template #prefix>
+            <n-icon><search-outline /></n-icon>
+          </template>
+        </n-input>
+        <n-button
+          size="small"
+          :loading="searching"
+          :disabled="!query.trim()"
+          @click="searchOnServer"
+        >
+          服务器搜索
+        </n-button>
+        <n-text v-if="matchText" depth="3" style="font-size: 12.5px">
+          {{ matchText }}
+        </n-text>
+        <n-button size="small" quaternary @click="clear">清空显示</n-button>
+      </n-space>
     </div>
     <div ref="container" class="log-view mono">
-      <div v-if="lines.length === 0" class="log-empty">
-        暂无日志。启动或更新实例后，输出会实时显示在这里。
+      <div v-if="visibleLines.length === 0" class="log-empty">
+        {{
+          query.trim()
+            ? '没有匹配的日志行。'
+            : '暂无日志。启动或更新实例后，输出会实时显示在这里。'
+        }}
       </div>
-      <div v-for="(entry, i) in lines" :key="i" class="log-line" :class="{ fresh: entry.fresh }">
+      <div v-for="(entry, i) in visibleLines" :key="i" class="log-line" :class="{ fresh: entry.fresh }">
         <span class="log-ts">{{ formatTime(entry.ts) }}</span>
         <span>{{ entry.line }}</span>
       </div>

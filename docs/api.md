@@ -264,3 +264,45 @@ Install jobs run in the background; `job.state` is
 `idle` | `downloading` | `extracting` | `done` | `error`, `job.target` is
 `metamod` | `counterstrikesharp`. Only one job per instance at a time
 (`409` when busy). Plugin names are validated (no path separators).
+
+## Extended instance features
+
+- `POST /api/instances/{id}/clone` (admin) body
+  `{"name?","dir?","port?","copyConfigFiles?":true,"copyPlugins?":false}`
+  → `201` instance. GSLT is cleared in the clone; port defaults to the next
+  free one. `409` when the target directory exists and is non-empty.
+- `GET /api/schedules` (viewer+) → `{"schedules":[...]}`;
+  `POST /api/schedules` / `PUT /api/schedules/{id}` /
+  `DELETE /api/schedules/{id}` (operator+). Schedule:
+  `{id,instanceId,name,cron,action,command,enabled,lastRunAt,nextRunAt,lastResult}`
+  with `action` one of `restart|start|stop|update|rcon` and a five-field
+  cron expression (minute hour day month weekday, server local time).
+- `GET /api/instances/{id}/logs/search?q=&limit=` (viewer+) →
+  `{"lines":[{"ts","line"}],"total"}`; case-insensitive substring match
+  over the in-memory log buffer.
+- `GET /api/instances/{id}/workshop` (viewer+) → `{"items":[...]}`;
+  `POST /api/instances/{id}/workshop` (operator+) body
+  `{"workshopId","kind":"map"|"collection","name?","apply?":true}` →
+  `{"items","applied","message"}` (running: RCON `host_workshop_map` /
+  `host_workshop_collection`; stopped: written into launch args);
+  `DELETE /api/instances/{id}/workshop/{workshopId}` (operator+).
+- `GET /api/instances/{id}/plugins/marketplace` (viewer+) →
+  `{"items":[{"key","name","description","installed","installedVersion","latestVersion","updateAvailable","homepage","error?"}]}`.
+  `POST /api/instances/{id}/plugins/marketplace/{key}/install` (admin)
+  reuses the MetaMod / CounterStrikeSharp install jobs (`202`).
+  `PUT /api/instances/{id}/plugins/{name}/update-source` (admin) body
+  `{"githubRepo":"owner/repo","version"}` registers update reminders for a
+  manually installed plugin.
+- `GET /api/instances/{id}/share` (viewer+) → `{"enabled","createdAt?"}`;
+  `POST /api/instances/{id}/share` (operator+) →
+  `{"token","path":"/status/<token>","createdAt"}` (regenerating revokes
+  the old token; only the SHA-256 hash is stored);
+  `DELETE /api/instances/{id}/share` (operator+) revokes.
+  `GET /api/public/status/{token}` needs no login →
+  `{"name","status","map","players","maxPlayers","port","updatedAt"}`.
+- `GET /api/instances/{id}/backup` (admin) downloads a JSON backup
+  (instance config incl. RCON password / GSLT, cfg files, schedules,
+  workshop subscriptions). `POST /api/instances/import-backup` (admin)
+  body `{"backup":{...},"name?","dir?","port?"}` → `201` instance.
+  `POST /api/instances/{id}/restore` (admin) body `{"backup":{...}}`
+  applies a backup to a stopped instance, keeping its directory.

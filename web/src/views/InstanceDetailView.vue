@@ -33,6 +33,11 @@ import CommandAssistant from '../components/CommandAssistant.vue'
 import FilesPanel from '../components/FilesPanel.vue'
 import PluginsPanel from '../components/PluginsPanel.vue'
 import SetupModal from '../components/SetupModal.vue'
+import SchedulePanel from '../components/SchedulePanel.vue'
+import WorkshopPanel from '../components/WorkshopPanel.vue'
+import MarketplacePanel from '../components/MarketplacePanel.vue'
+import SharePanel from '../components/SharePanel.vue'
+import CloneBackupPanel from '../components/CloneBackupPanel.vue'
 
 const props = defineProps<{ id: string }>()
 
@@ -266,6 +271,27 @@ onBeforeUnmount(() => window.clearInterval(timer))
             </n-tab-pane>
             <n-tab-pane name="plugins" tab="插件">
               <plugins-panel :instance-id="instance.id" />
+            </n-tab-pane>
+            <n-tab-pane name="marketplace" tab="插件市场">
+              <marketplace-panel :instance-id="instance.id" />
+            </n-tab-pane>
+            <n-tab-pane name="workshop" tab="地图工坊">
+              <workshop-panel
+                :instance-id="instance.id"
+                :status="instance.status"
+              />
+            </n-tab-pane>
+            <n-tab-pane name="schedules" tab="定时任务">
+              <schedule-panel :instance-id="instance.id" />
+            </n-tab-pane>
+            <n-tab-pane name="share-backup" tab="分享与备份">
+              <share-panel :instance-id="instance.id" />
+              <div style="margin-top: 28px">
+                <clone-backup-panel
+                  :instance="instance"
+                  @restored="onUpdated"
+                />
+              </div>
             </n-tab-pane>
           </n-tabs>
         </n-card>
