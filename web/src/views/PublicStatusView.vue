@@ -32,7 +32,7 @@ const statusType = computed(() => {
 const playersText = computed(() => {
   const value = status.value
   if (!value || value.players === null) return '—'
-  return value.maxPlayers === null
+  return value.maxPlayers === null || value.maxPlayers <= 0
     ? `${value.players}`
     : `${value.players} / ${value.maxPlayers}`
 })

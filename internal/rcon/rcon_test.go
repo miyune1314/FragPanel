@@ -93,6 +93,11 @@ func TestParseStatus(t *testing.T) {
 	if got.Map == nil || *got.Map != "de_dust2" || got.Players == nil || *got.Players != 5 || got.MaxPlayers == nil || *got.MaxPlayers != 16 {
 		t.Fatalf("unexpected status: %#v", got)
 	}
+	// Real CS2 hibernating line: "(0 max)" means unknown, not a cap of 0.
+	hibernating := ParseStatus("players  : 0 humans, 2 bots (0 max) (hibernating) (unreserved)\n")
+	if hibernating.Players == nil || *hibernating.Players != 2 || hibernating.MaxPlayers != nil {
+		t.Fatalf("hibernating players/max = %v/%v, want 2/nil", hibernating.Players, hibernating.MaxPlayers)
+	}
 }
 
 func TestParseStatusExtendedFields(t *testing.T) {

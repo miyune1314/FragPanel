@@ -32,7 +32,7 @@ export function vacMismatch(inst: Instance): boolean {
 export function playersText(inst: Instance): string {
   if (inst.players === null) return '—'
   const base =
-    inst.maxPlayers === null
+    inst.maxPlayers === null || inst.maxPlayers <= 0
       ? `${inst.players}`
       : `${inst.players} / ${inst.maxPlayers}`
   if (inst.humans !== null && inst.bots !== null) {
