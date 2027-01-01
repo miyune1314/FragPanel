@@ -36,14 +36,15 @@ curl -fsSL https://raw.githubusercontent.com/zakonet/FragPanel/main/install.sh |
 按顺序执行，任何一步失败都会停下来并说明原因：
 
 1. 检查系统是 Linux、架构是 amd64 或 arm64；不是 root 时尝试用 sudo 重新运行（通过管道运行时必须直接用 `sudo sh`）。
-2. amd64 上安装 SteamCMD 需要的 32 位运行库：Debian/Ubuntu 装 `lib32gcc-s1`、`lib32stdc++6`（会先 `dpkg --add-architecture i386`），Fedora/RHEL 装 `glibc.i686`、`libstdc++.i686`，Arch 需要先在 `/etc/pacman.conf` 启用 multilib 再装 `lib32-gcc-libs`。这一步失败只警告，不中断安装，面板检查清单页会继续提示。
-3. 从 GitHub Releases 下载对应架构的 `fragpanel-<版本>-linux-<架构>.tar.gz`，并用同 release 的 `checksums.txt` 校验 SHA-256（系统没有 `sha256sum` 时跳过校验并警告）。
-4. 把二进制安装到 `/usr/local/bin/fragpanel`。
-5. 创建系统用户 `fragpanel`（无登录 shell），创建数据目录 `/var/lib/fragpanel`（属主 `fragpanel`，权限 0750）和配置目录 `/etc/fragpanel`。
-6. 首次安装时生成 24 位随机初始密码，写入 `/etc/fragpanel/fragpanel.env`（权限 600），并在安装结束时打印一次。已有该文件时沿用、不覆盖、不显示。
-7. 写入 systemd unit `/etc/systemd/system/fragpanel.service`，`systemctl daemon-reload` 后启用并启动服务（服务已在运行时改为重启）。
-8. 等待最多 30 秒，轮询 `http://127.0.0.1:<端口>/healthz` 确认面板就绪；超时会警告并给出看日志的命令。
-9. 打印需要开放的防火墙端口；设了 `FRAGPANEL_OPEN_FIREWALL=1` 时自动添加 ufw 或 firewalld 规则。
+2. 检查面板端口（默认 8080）有没有被其它进程占用：被占就直接停下来并给出换端口重跑的命令，不会先装一堆东西再失败。占用者是 FragPanel 本身（升级重跑）时正常继续。
+3. amd64 上安装 SteamCMD 需要的 32 位运行库：Debian/Ubuntu 装 `lib32gcc-s1`、`lib32stdc++6`（会先 `dpkg --add-architecture i386`），Fedora/RHEL 装 `glibc.i686`、`libstdc++.i686`，Arch 需要先在 `/etc/pacman.conf` 启用 multilib 再装 `lib32-gcc-libs`。这一步失败只警告，不中断安装，面板检查清单页会继续提示。
+4. 从 GitHub Releases 下载对应架构的 `fragpanel-<版本>-linux-<架构>.tar.gz`，并用同 release 的 `checksums.txt` 校验 SHA-256（系统没有 `sha256sum` 时跳过校验并警告）。
+5. 把二进制安装到 `/usr/local/bin/fragpanel`。
+6. 创建系统用户 `fragpanel`（无登录 shell），创建数据目录 `/var/lib/fragpanel`（属主 `fragpanel`，权限 0750）和配置目录 `/etc/fragpanel`。
+7. 首次安装时生成 24 位随机初始密码，写入 `/etc/fragpanel/fragpanel.env`（权限 600），并在安装结束时打印一次。已有该文件时沿用、不覆盖、不显示。
+8. 写入 systemd unit `/etc/systemd/system/fragpanel.service`，`systemctl daemon-reload` 后启用并启动服务（服务已在运行时改为重启）。
+9. 等待最多 30 秒，轮询 `http://127.0.0.1:<端口>/healthz` 确认面板就绪；超时则明确报「安装未完成」并以非零状态退出（仍会打印访问地址和初始密码，并给出看日志的命令），不会假装装好了。
+10. 打印需要开放的防火墙端口；设了 `FRAGPANEL_OPEN_FIREWALL=1` 时自动添加 ufw 或 firewalld 规则。
 
 没有可用 systemd 时，脚本会打印手动启动命令，面板不会自动拉起。
 
