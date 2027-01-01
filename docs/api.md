@@ -168,6 +168,24 @@ Endpoints:
   stopped instances return `409`, and unreachable RCON returns `502`. Errors
   use `{"error": "message"}`.
 
+## Referee (match admin)
+
+- `POST /api/instances/{id}/referee` (operator+) body
+  `{"action": "pause", "params": {...}}` → `200 {"action", "commands": [...],
+  "outputs": [...]}`. Actions: `pause`, `unpause`, `technical_pause`,
+  `pause_duration` (`seconds`, `maxTimeouts`), `tactical_timeout` (`team`:
+  `ct`/`t`), `halftime_pause` (`seconds`), `swap_teams`, `scramble_teams`,
+  `overtime` (`enabled`, `maxRounds`, `startMoney`), `knife_round`,
+  `knife_round_end`, `ready_wait`, `ready_force_start`, `match_reset`,
+  `round_backup_enable`, `round_redo` (`round`), `coach` (`enabled`),
+  `gotv_delay` (`seconds`), `announce` (`message`). Parameters are validated
+  like command-assistant arguments; native CS2 has no ready-up or knife-round
+  system without a match plugin, so those use warmup-timer and no-buy
+  equivalents.
+- `GET /api/instances/{id}/referee/status` (viewer+) →
+  `{"running": bool, "cvars": {"mp_maxrounds": "24", ...}, "status": "..."}`
+  with match cvars queried over RCON (empty when stopped).
+
 ## Config files
 
 Restricted to the instance directory; paths are relative and must not escape

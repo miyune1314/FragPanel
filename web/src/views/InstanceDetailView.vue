@@ -40,6 +40,7 @@ import SharePanel from '../components/SharePanel.vue'
 import CloneBackupPanel from '../components/CloneBackupPanel.vue'
 import PlayersTab from '../components/PlayersTab.vue'
 import PresetsTab from '../components/PresetsTab.vue'
+import RefereeTab from '../components/RefereeTab.vue'
 import DemosTab from '../components/DemosTab.vue'
 import MetricsTab from '../components/MetricsTab.vue'
 import AutoRestartSection from '../components/AutoRestartSection.vue'
@@ -273,6 +274,12 @@ onBeforeUnmount(() => window.clearInterval(timer))
             </n-tab-pane>
             <n-tab-pane name="presets" tab="比赛模式">
               <presets-tab
+                :instance-id="instance.id"
+                :status="instance.status"
+              />
+            </n-tab-pane>
+            <n-tab-pane name="referee" tab="裁判">
+              <referee-tab
                 :instance-id="instance.id"
                 :status="instance.status"
               />

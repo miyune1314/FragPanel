@@ -257,6 +257,21 @@ export const features2Api = {
     return asArray<BanEntry>(body, ['bans', 'items'])
   },
 
+  // Referee (match admin)
+  referee(
+    id: string,
+    action: string,
+    params: Record<string, unknown> = {},
+  ): Promise<{ action: string; commands: string[]; outputs: string[] }> {
+    return post(`${inst(id)}/referee`, { action, params })
+  },
+
+  refereeStatus(
+    id: string,
+  ): Promise<{ running: boolean; cvars: Record<string, string>; status: string }> {
+    return request(`${inst(id)}/referee/status`)
+  },
+
   // Presets
   async presets(): Promise<Preset[]> {
     const body = await request<unknown>('/api/presets')
