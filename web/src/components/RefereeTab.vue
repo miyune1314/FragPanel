@@ -18,6 +18,7 @@ import {
 } from 'naive-ui'
 import { roleAtLeast, type InstanceStatus } from '../api/client'
 import { features2Api } from '../api/features2'
+import { stripAnsi } from '../utils/console'
 
 const props = defineProps<{ instanceId: string; status: InstanceStatus }>()
 
@@ -90,7 +91,7 @@ async function loadStatus() {
   try {
     const result = await features2Api.refereeStatus(props.instanceId)
     cvars.value = result.cvars
-    statusText.value = result.status
+    statusText.value = stripAnsi(result.status)
   } catch {
     // Status display is best-effort; actions still work without it.
   } finally {

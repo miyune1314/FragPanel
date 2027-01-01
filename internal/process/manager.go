@@ -297,8 +297,14 @@ func (m *Manager) Start(id string) (instance.Instance, error) {
 	if len(args) == 0 {
 		args = defaultArgs(i)
 	}
+	if home, err := os.UserHomeDir(); err == nil {
+		if err := ensureSteamClientLinks(home, steamCMDDir(i, m.managedSteamCMD)); err != nil {
+			m.appendLocked(rt, "warning: could not link steamclient.so into ~/.steam: "+err.Error())
+		}
+	}
 	cmd := exec.Command(exe, args...)
 	cmd.Dir = i.Dir
+	cmd.Env = serverEnv(i.Dir, os.Environ())
 	writer := &lineWriter{emit: func(line string) { m.append(id, line) }}
 	cmd.Stdout, cmd.Stderr = writer, writer
 	if err := cmd.Start(); err != nil {
@@ -553,6 +559,12 @@ func (m *Manager) append(id, line string) {
 }
 
 func (m *Manager) appendLocked(rt *runtime, line string) {
+	line = cleanConsoleLine(line)
+	if strings.TrimSpace(line) == "" {
+		// Blank lines (often just an ANSI reset from SteamCMD) carry no
+		// information and only push real output out of the buffer.
+		return
+	}
 	entry := LogLine{TS: time.Now().UnixMilli(), Line: line}
 	rt.logs = append(rt.logs, entry)
 	if len(rt.logs) > m.maxLogs {
@@ -578,17 +590,36 @@ type lineWriter struct {
 	mu     sync.Mutex
 	buffer strings.Builder
 	emit   func(string)
+	// skipLF swallows the '\n' half of a "\r\n" pair after '\r' already
+	// terminated the line.
+	skipLF bool
 }
 
 func (w *lineWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, b := range p {
-		if b == '\n' {
-			line := strings.TrimSuffix(w.buffer.String(), "\r")
+		switch b {
+		case '\r':
+			// Progress reporters (SteamCMD) rewrite the current line
+			// with '\r' instead of ending it with '\n'. Emit each
+			// rewrite as its own line so the web console can merge
+			// the progress series into one progress bar instead of
+			// buffering everything until the next newline.
+			if w.buffer.Len() > 0 {
+				w.emit(w.buffer.String())
+				w.buffer.Reset()
+			}
+			w.skipLF = true
+		case '\n':
+			if w.skipLF {
+				w.skipLF = false
+				continue
+			}
+			w.emit(w.buffer.String())
 			w.buffer.Reset()
-			w.emit(line)
-		} else {
+		default:
+			w.skipLF = false
 			w.buffer.WriteByte(b)
 		}
 	}
