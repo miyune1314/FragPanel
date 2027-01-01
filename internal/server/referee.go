@@ -263,12 +263,18 @@ var refereeStatusCvars = []string{
 
 var cvarValuePattern = regexp.MustCompile(`"([^"]+)"\s*=\s*"([^"]*)"`)
 
-// parseCvarValue extracts `"name" = "value"` from a cvar query response.
+// parseCvarValue extracts a cvar's value from a query response. Classic
+// Source answers `"mp_maxrounds" = "24" ( def. "30" )`; CS2 answers
+// unquoted (verified on a real server): `mp_maxrounds = 24`.
 func parseCvarValue(output, name string) (string, bool) {
 	for _, match := range cvarValuePattern.FindAllStringSubmatch(output, -1) {
 		if match[1] == name {
 			return match[2], true
 		}
+	}
+	unquoted := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(name) + `\s*=\s*(\S+)`)
+	if match := unquoted.FindStringSubmatch(output); match != nil {
+		return match[1], true
 	}
 	return "", false
 }

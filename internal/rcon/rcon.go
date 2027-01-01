@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,6 +32,33 @@ const (
 // response may span several packets with no length or last-fragment
 // flag.
 const endMarker = "\x00\x01"
+
+// isEndMarker reports whether a packet payload is the end-of-response
+// marker. Real CS2 servers pad it with extra zero bytes (observed
+// payloads "\x00\x01\x00" and "\x00\x01\x00\x00" appended to output),
+// so any payload made only of \x00/\x01 bytes containing a \x01 counts.
+func isEndMarker(payload string) bool {
+	if payload == "" {
+		return false
+	}
+	seen := false
+	for i := 0; i < len(payload); i++ {
+		switch payload[i] {
+		case 0:
+		case 1:
+			seen = true
+		default:
+			return false
+		}
+	}
+	return seen
+}
+
+// cleanOutput strips marker/control bytes a server may glue onto the
+// end of the real output (see isEndMarker).
+func cleanOutput(s string) string {
+	return strings.TrimRight(s, "\x00\x01")
+}
 
 const (
 	// responseIdleTimeout bounds the quiet gap after response output
@@ -407,7 +435,7 @@ func (c *Client) execOnceLocked(command string) (output string, sent bool, dead 
 				// Late packets carry this command's IDs and are
 				// ignored by the next Execute, so the connection
 				// stays usable.
-				return buf.String(), true, false, nil
+				return cleanOutput(buf.String()), true, false, nil
 			}
 			// Nothing arrived at all: a late response would desync
 			// the next command, so drop the connection.
@@ -420,14 +448,14 @@ func (c *Client) execOnceLocked(command string) (output string, sent bool, dead 
 				// Clean timeout between packets after output
 				// started: the response is complete as far as
 				// this server will send it.
-				return buf.String(), true, false, nil
+				return cleanOutput(buf.String()), true, false, nil
 			}
 			if buf.Len() > 0 && (errors.Is(rerr, io.EOF) || errors.Is(rerr, io.ErrUnexpectedEOF)) {
-				return buf.String(), true, true, nil
+				return cleanOutput(buf.String()), true, true, nil
 			}
 			// Any other failure (including a timeout mid-packet,
 			// consumed > 0) leaves the stream unframeable.
-			return buf.String(), true, true, rerr
+			return cleanOutput(buf.String()), true, true, rerr
 		}
 		if p.ID != commandID && p.ID != sentinelID {
 			continue
@@ -435,8 +463,8 @@ func (c *Client) execOnceLocked(command string) (output string, sent bool, dead 
 		gotResponse = true
 		lastPacket = time.Now()
 		switch {
-		case p.ID == sentinelID && p.Payload == endMarker:
-			return buf.String(), true, false, nil
+		case p.ID == sentinelID && isEndMarker(p.Payload):
+			return cleanOutput(buf.String()), true, false, nil
 		case p.ID == sentinelID && p.Payload == "":
 			sentinelEchoed = true
 		default:
@@ -500,8 +528,17 @@ type Status struct {
 //	players : 3 humans, 2 bots (16 max)
 //
 // Unknown or missing lines leave the corresponding fields nil.
+// spawngroupMapPattern matches CS2's status spawngroup line, the only
+// place a real CS2 server names the current map (there is no "map :"
+// line): `loaded spawngroup(  1)  : SV:  [1: de_dust2 | main lump | mapload]`
+var spawngroupMapPattern = regexp.MustCompile(`loaded spawngroup\(\s*1\)\s*:\s*SV:\s*\[\d+:\s*([^\s|\]]+)`)
+
 func ParseStatus(output string) Status {
 	var result Status
+	if match := spawngroupMapPattern.FindStringSubmatch(output); match != nil {
+		m := strings.TrimPrefix(match[1], "maps/")
+		result.Map = &m
+	}
 	lower := strings.ToLower(output)
 	switch {
 	case strings.Contains(lower, "secure mode disabled") || strings.Contains(lower, "insecure ("):
