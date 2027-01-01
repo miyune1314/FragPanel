@@ -61,6 +61,9 @@ type Settings struct {
 	// Zero (including settings files written before this field
 	// existed) means the server default.
 	SessionIdleTimeoutHours int `json:"sessionIdleTimeoutHours,omitempty"`
+	// MetricsRetentionDays is how long instance metric samples are
+	// kept on disk (1, 3, 7 or 30). Zero means the default of 3.
+	MetricsRetentionDays int `json:"metricsRetentionDays,omitempty"`
 }
 
 func New(dir string) (*Store, error) {

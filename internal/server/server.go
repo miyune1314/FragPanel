@@ -149,6 +149,7 @@ func New(dataDir, initialPassword string) (*Server, string, error) {
 	}
 	srv.audit = audit
 	srv.startScheduler()
+	srv.startMetricsSampler()
 	return srv, generated, nil
 }
 

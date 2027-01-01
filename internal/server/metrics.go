@@ -1,18 +1,22 @@
 package server
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/zakonet/FragPanel/internal/instance"
 	"github.com/zakonet/FragPanel/internal/rcon"
 )
 
@@ -20,7 +24,10 @@ import (
 //
 // Samples are taken on demand when the metrics endpoint is polled and kept
 // in a small in-memory ring buffer per instance (last metricsRingCapacity
-// points). Process CPU/memory come from /proc on Linux; on other platforms
+// points). A background sampler also records every running instance every
+// metricsSampleInterval into metrics-history.jsonl in the data directory,
+// pruned to the configured retention (default 3 days, selectable
+// 1/3/7/30), so history charts survive panel restarts. Process CPU/memory come from /proc on Linux; on other platforms
 // (or when /proc is unreadable) they degrade to zero. Tick rate and player
 // count are best-effort via a short-timeout RCON "stats" call and are
 // omitted when unavailable.
@@ -49,6 +56,12 @@ const (
 	// tabs poll at once, so the ring buffer keeps a sane cadence and
 	// RCON is not hit per tab. ?force=1 bypasses.
 	instanceSampleMinInterval = time.Second
+	// metricsSampleInterval is the background history sampling cadence.
+	metricsSampleInterval = 30 * time.Second
+	// metricsHistoryMaxPoints caps points returned for history ranges;
+	// longer ranges are bucket-averaged down to this many.
+	metricsHistoryMaxPoints = 360
+	metricsHistoryFile      = "metrics-history.jsonl"
 )
 
 type metricSample struct {
@@ -112,6 +125,7 @@ type rconStatsCache struct {
 
 type metricsState struct {
 	mu          sync.Mutex
+	histMu      sync.Mutex
 	rings       map[string]*sampleRing
 	lastProc    map[string]procReading
 	lastRCON    map[string]rconStatsCache
@@ -369,12 +383,77 @@ func (s *Server) diskUsageCached(force bool) (uint64, uint64, bool) {
 	return total, used, ok
 }
 
-// instanceMetrics handles GET /api/instances/{id}/metrics.
+// sampleInstance takes one metric sample for a running instance and
+// pushes it into the in-memory ring.
+func (s *Server) sampleInstance(item instance.Instance) metricSample {
+	id := item.ID
+	state := s.metrics()
+	now := time.Now()
+	sample := metricSample{At: now}
+	if content, ok := readProcFile(fmt.Sprintf("%d/stat", item.PID)); ok {
+		if ticks, rssPages, parsed := parseProcPIDStat(content); parsed {
+			if rssPages > 0 {
+				sample.MemoryBytes = uint64(rssPages) * uint64(os.Getpagesize())
+			}
+			state.mu.Lock()
+			if prev, seen := state.lastProc[id]; seen && prev.pid == item.PID {
+				sample.CPUPercent = processCPUPercent(prev.ticks, ticks, now.Sub(prev.at))
+			}
+			state.lastProc[id] = procReading{pid: item.PID, ticks: ticks, at: now}
+			state.mu.Unlock()
+		}
+	}
+	sample.TickRate, sample.Players = s.instanceTickAndPlayers(id, item.Port, item.RCONPassword, now)
+	if sample.Players == nil {
+		sample.Players = item.Players
+	}
+	state.mu.Lock()
+	ring := state.rings[id]
+	if ring == nil {
+		ring = newSampleRing(metricsRingCapacity)
+		state.rings[id] = ring
+	}
+	ring.push(sample)
+	state.lastSample[id] = now
+	state.mu.Unlock()
+	return sample
+}
+
+// metricsRangeDuration maps the ?range= query value to a look-back
+// duration. "live" (or empty) serves the in-memory ring as before.
+func metricsRangeDuration(value string) (time.Duration, bool) {
+	switch value {
+	case "", "live":
+		return 0, true
+	case "1h":
+		return time.Hour, true
+	case "6h":
+		return 6 * time.Hour, true
+	case "24h":
+		return 24 * time.Hour, true
+	case "3d":
+		return 3 * 24 * time.Hour, true
+	case "7d":
+		return 7 * 24 * time.Hour, true
+	case "30d":
+		return 30 * 24 * time.Hour, true
+	default:
+		return 0, false
+	}
+}
+
+// instanceMetrics handles GET /api/instances/{id}/metrics[?range=live|1h|6h|24h|3d|7d|30d].
 func (s *Server) instanceMetrics(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	item, err := s.manager.Get(id)
 	if err != nil {
 		mapManagerError(w, err)
+		return
+	}
+	rangeValue := r.URL.Query().Get("range")
+	lookBack, ok := metricsRangeDuration(rangeValue)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "range must be one of live, 1h, 6h, 24h, 3d, 7d, 30d")
 		return
 	}
 	running := item.Status == "running" && item.PID > 0
@@ -388,34 +467,7 @@ func (s *Server) instanceMetrics(w http.ResponseWriter, r *http.Request) {
 		state.mu.Unlock()
 	}
 	if shouldSample {
-		now := time.Now()
-		sample := metricSample{At: now}
-		if content, ok := readProcFile(fmt.Sprintf("%d/stat", item.PID)); ok {
-			if ticks, rssPages, parsed := parseProcPIDStat(content); parsed {
-				if rssPages > 0 {
-					sample.MemoryBytes = uint64(rssPages) * uint64(os.Getpagesize())
-				}
-				state.mu.Lock()
-				if prev, seen := state.lastProc[id]; seen && prev.pid == item.PID {
-					sample.CPUPercent = processCPUPercent(prev.ticks, ticks, now.Sub(prev.at))
-				}
-				state.lastProc[id] = procReading{pid: item.PID, ticks: ticks, at: now}
-				state.mu.Unlock()
-			}
-		}
-		sample.TickRate, sample.Players = s.instanceTickAndPlayers(id, item.Port, item.RCONPassword, now)
-		if sample.Players == nil {
-			sample.Players = item.Players
-		}
-		state.mu.Lock()
-		ring := state.rings[id]
-		if ring == nil {
-			ring = newSampleRing(metricsRingCapacity)
-			state.rings[id] = ring
-		}
-		ring.push(sample)
-		state.lastSample[id] = now
-		state.mu.Unlock()
+		s.sampleInstance(item)
 	}
 	state.mu.Lock()
 	samples := []metricSample{}
@@ -423,7 +475,29 @@ func (s *Server) instanceMetrics(w http.ResponseWriter, r *http.Request) {
 		samples = ring.snapshot()
 	}
 	state.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"samples": samples, "running": running})
+	if lookBack > 0 {
+		since := time.Now().Add(-lookBack)
+		merged := s.loadMetricsHistory(id, since)
+		seen := make(map[int64]bool, len(merged))
+		for _, sample := range merged {
+			seen[sample.At.UnixNano()] = true
+		}
+		for _, sample := range samples {
+			if sample.At.After(since) && !seen[sample.At.UnixNano()] {
+				merged = append(merged, sample)
+			}
+		}
+		sort.Slice(merged, func(i, j int) bool { return merged[i].At.Before(merged[j].At) })
+		samples = downsampleSamples(merged, metricsHistoryMaxPoints)
+		if samples == nil {
+			samples = []metricSample{}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"samples": samples, "running": running,
+		"retentionDays": s.metricsRetentionDays(),
+		"range":         rangeValue,
+	})
 }
 
 // instanceTickAndPlayers returns best-effort tick rate / player count via
@@ -517,4 +591,193 @@ func (s *Server) systemMetrics(w http.ResponseWriter, r *http.Request) {
 	state.sysCacheAt = time.Now()
 	state.mu.Unlock()
 	writeJSON(w, http.StatusOK, response)
+}
+
+// --- Persistent metric history -------------------------------------------
+
+func validMetricsRetentionDays(days int) bool {
+	switch days {
+	case 1, 3, 7, 30:
+		return true
+	default:
+		return false
+	}
+}
+
+// normalizeMetricsRetentionDays maps unset/invalid values to the
+// default retention of 3 days.
+func normalizeMetricsRetentionDays(days int) int {
+	if validMetricsRetentionDays(days) {
+		return days
+	}
+	return 3
+}
+
+func (s *Server) metricsRetentionDays() int {
+	return normalizeMetricsRetentionDays(s.currentSettings().MetricsRetentionDays)
+}
+
+type metricHistoryRecord struct {
+	InstanceID string `json:"instanceId"`
+	metricSample
+}
+
+func (s *Server) metricsHistoryPath() string {
+	return filepath.Join(s.dataDir, metricsHistoryFile)
+}
+
+// appendMetricsHistory records one sample on disk (JSON lines).
+func (s *Server) appendMetricsHistory(instanceID string, sample metricSample) {
+	data, err := json.Marshal(metricHistoryRecord{InstanceID: instanceID, metricSample: sample})
+	if err != nil {
+		return
+	}
+	state := s.metrics()
+	state.histMu.Lock()
+	defer state.histMu.Unlock()
+	file, err := os.OpenFile(s.metricsHistoryPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+	_, _ = file.Write(append(data, '\n'))
+}
+
+// loadMetricsHistory returns persisted samples for one instance since
+// the given time, oldest first. Corrupt lines are skipped.
+func (s *Server) loadMetricsHistory(instanceID string, since time.Time) []metricSample {
+	state := s.metrics()
+	state.histMu.Lock()
+	defer state.histMu.Unlock()
+	file, err := os.Open(s.metricsHistoryPath())
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	var out []metricSample
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		var record metricHistoryRecord
+		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
+			continue
+		}
+		if record.InstanceID != instanceID || record.At.Before(since) {
+			continue
+		}
+		out = append(out, record.metricSample)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].At.Before(out[j].At) })
+	return out
+}
+
+// pruneMetricsHistory rewrites the history file keeping only samples
+// inside the configured retention window.
+func (s *Server) pruneMetricsHistory() {
+	cutoff := time.Now().Add(-time.Duration(s.metricsRetentionDays()) * 24 * time.Hour)
+	state := s.metrics()
+	state.histMu.Lock()
+	defer state.histMu.Unlock()
+	file, err := os.Open(s.metricsHistoryPath())
+	if err != nil {
+		return
+	}
+	var kept [][]byte
+	dropped := false
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		line := append([]byte{}, scanner.Bytes()...)
+		var record metricHistoryRecord
+		if err := json.Unmarshal(line, &record); err != nil || record.At.Before(cutoff) {
+			dropped = true
+			continue
+		}
+		kept = append(kept, line)
+	}
+	file.Close()
+	if !dropped {
+		return
+	}
+	tmp := s.metricsHistoryPath() + ".tmp"
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if err != nil {
+		return
+	}
+	writer := bufio.NewWriter(out)
+	for _, line := range kept {
+		_, _ = writer.Write(append(line, '\n'))
+	}
+	if writer.Flush() != nil || out.Close() != nil {
+		_ = os.Remove(tmp)
+		return
+	}
+	_ = os.Rename(tmp, s.metricsHistoryPath())
+}
+
+// downsampleSamples bucket-averages samples down to at most maxPoints
+// points so long ranges stay chartable. Tick/players average only the
+// samples that have them.
+func downsampleSamples(samples []metricSample, maxPoints int) []metricSample {
+	if maxPoints < 1 || len(samples) <= maxPoints {
+		return samples
+	}
+	bucketSize := (len(samples) + maxPoints - 1) / maxPoints
+	out := make([]metricSample, 0, maxPoints)
+	for start := 0; start < len(samples); start += bucketSize {
+		end := start + bucketSize
+		if end > len(samples) {
+			end = len(samples)
+		}
+		bucket := samples[start:end]
+		avg := metricSample{At: bucket[len(bucket)/2].At}
+		var tickSum float64
+		var tickCount, playersSum, playersCount int
+		for _, sample := range bucket {
+			avg.CPUPercent += sample.CPUPercent
+			avg.MemoryBytes += sample.MemoryBytes / uint64(len(bucket))
+			if sample.TickRate != nil {
+				tickSum += *sample.TickRate
+				tickCount++
+			}
+			if sample.Players != nil {
+				playersSum += *sample.Players
+				playersCount++
+			}
+		}
+		avg.CPUPercent /= float64(len(bucket))
+		if tickCount > 0 {
+			tick := tickSum / float64(tickCount)
+			avg.TickRate = &tick
+		}
+		if playersCount > 0 {
+			players := playersSum / playersCount
+			avg.Players = &players
+		}
+		out = append(out, avg)
+	}
+	return out
+}
+
+// startMetricsSampler records every running instance to the history
+// file on a fixed cadence and prunes expired samples hourly.
+func (s *Server) startMetricsSampler() {
+	go func() {
+		s.pruneMetricsHistory()
+		ticker := time.NewTicker(metricsSampleInterval)
+		defer ticker.Stop()
+		ticks := 0
+		for range ticker.C {
+			ticks++
+			for _, item := range s.manager.List() {
+				if item.Status != "running" || item.PID <= 0 {
+					continue
+				}
+				s.appendMetricsHistory(item.ID, s.sampleInstance(item))
+			}
+			if ticks%120 == 0 { // hourly at a 30s cadence
+				s.pruneMetricsHistory()
+			}
+		}
+	}()
 }

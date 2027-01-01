@@ -168,3 +168,43 @@ func TestInstanceAndSystemMetricsHandlers(t *testing.T) {
 		}
 	}
 }
+
+func TestMetricsHistoryRetentionAndDownsample(t *testing.T) {
+	app, _, err := New(t.TempDir(), "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := app.metricsRetentionDays(); got != 3 {
+		t.Fatalf("default retention = %d, want 3", got)
+	}
+	if normalizeMetricsRetentionDays(7) != 7 || normalizeMetricsRetentionDays(5) != 3 {
+		t.Fatal("retention normalization wrong")
+	}
+	now := time.Now()
+	tick := 64.0
+	app.appendMetricsHistory("a", metricSample{At: now.Add(-4 * 24 * time.Hour), CPUPercent: 1})
+	app.appendMetricsHistory("a", metricSample{At: now.Add(-time.Hour), CPUPercent: 2, TickRate: &tick})
+	app.appendMetricsHistory("b", metricSample{At: now, CPUPercent: 3})
+	app.pruneMetricsHistory() // default 3 days drops the 4-day-old sample
+	got := app.loadMetricsHistory("a", now.Add(-30*24*time.Hour))
+	if len(got) != 1 || got[0].CPUPercent != 2 {
+		t.Fatalf("history after prune = %+v", got)
+	}
+	if got := app.loadMetricsHistory("b", now.Add(-time.Hour)); len(got) != 1 {
+		t.Fatalf("other instance history = %+v", got)
+	}
+	many := make([]metricSample, 1000)
+	for i := range many {
+		many[i] = metricSample{At: now.Add(time.Duration(i) * time.Second), CPUPercent: float64(i)}
+	}
+	down := downsampleSamples(many, 360)
+	if len(down) > 360 || len(down) == 0 {
+		t.Fatalf("downsampled to %d points", len(down))
+	}
+	if _, ok := metricsRangeDuration("3d"); !ok {
+		t.Fatal("3d range rejected")
+	}
+	if _, ok := metricsRangeDuration("bogus"); ok {
+		t.Fatal("bogus range accepted")
+	}
+}
