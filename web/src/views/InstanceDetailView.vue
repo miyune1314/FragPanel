@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   NAlert,
@@ -77,6 +77,12 @@ const refreshingStatus = ref(false)
 const showEdit = ref(false)
 const showSetup = ref(false)
 const activeTab = ref('logs')
+watch(activeTab, async () => {
+  await nextTick()
+  document
+    .querySelector('.n-tabs-tab--active')
+    ?.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' })
+})
 let timer: number | undefined
 const narrowQuery = window.matchMedia('(max-width: 720px)')
 const isNarrow = ref(narrowQuery.matches)
@@ -546,9 +552,26 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 560px) {
+@media (max-width: 720px) {
+  .detail-head {
+    gap: 10px;
+    margin-bottom: 14px;
+  }
   .detail-title {
     font-size: 18px;
+  }
+  .status-band {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 14px;
+  }
+  .band-value {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+@media (max-width: 340px) {
+  .status-band {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

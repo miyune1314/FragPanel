@@ -65,7 +65,7 @@ async function onSubmit() {
           <n-input
             v-model:value="username"
             placeholder="admin"
-            autocomplete="username"
+            autocomplete="username" inputmode="text" enterkeyhint="next"
             @keyup.enter="onSubmit"
           />
         </n-form-item>
@@ -78,7 +78,7 @@ async function onSubmit() {
             v-model:value="password"
             type="password"
             show-password-on="click"
-            placeholder="请输入密码"
+            placeholder="请输入密码" autocomplete="current-password" enterkeyhint="go"
             autofocus
             @keyup.enter="onSubmit"
           />
@@ -99,11 +99,25 @@ async function onSubmit() {
 
 <style scoped>
 .login-wrap {
-  height: 100%;
+  min-height: 100%;
+  min-height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: calc(20px + env(safe-area-inset-top, 0px))
+    max(16px, env(safe-area-inset-right, 0px))
+    calc(20px + env(safe-area-inset-bottom, 0px))
+    max(16px, env(safe-area-inset-left, 0px));
+}
+@media (max-width: 720px) {
+  .login-wrap {
+    align-items: flex-start;
+    padding-top: calc(12dvh + env(safe-area-inset-top, 0px));
+  }
+  .login-card .n-button {
+    min-height: 48px;
+    font-size: 16px;
+  }
 }
 
 .login-card {
