@@ -1,0 +1,245 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import {
+  NAlert,
+  NButton,
+  NEmpty,
+  NForm,
+  NFormItem,
+  NIcon,
+  NInput,
+  NSelect,
+  NSpace,
+  NSpin,
+  NSwitch,
+  NTag,
+  NText,
+  useDialog,
+  useMessage,
+} from 'naive-ui'
+import { AddOutline, TrashOutline } from '@vicons/ionicons5'
+import { roleAtLeast, type InstanceStatus } from '../api/client'
+import { featuresApi, type WorkshopItem, type WorkshopKind } from '../api/features'
+
+const props = defineProps<{ instanceId: string; status: InstanceStatus }>()
+
+const message = useMessage()
+const dialog = useDialog()
+
+const items = ref<WorkshopItem[]>([])
+const loading = ref(true)
+const loadError = ref('')
+const adding = ref(false)
+const canEdit = computed(() => roleAtLeast('operator'))
+
+const form = reactive({
+  workshopId: '',
+  kind: 'map' as WorkshopKind,
+  name: '',
+  apply: true,
+})
+
+const kindOptions = [
+  { label: '单张地图', value: 'map' },
+  { label: '地图合集', value: 'collection' },
+]
+
+/** Accepts a bare ID or a Steam Workshop URL containing ?id=... */
+function parseWorkshopId(raw: string): string {
+  const trimmed = raw.trim()
+  const match = trimmed.match(/[?&]id=(\d+)/)
+  if (match) return match[1]
+  return trimmed
+}
+
+async function load() {
+  loading.value = true
+  try {
+    items.value = await featuresApi.listWorkshop(props.instanceId)
+    loadError.value = ''
+  } catch (err) {
+    loadError.value = err instanceof Error ? err.message : '加载工坊订阅失败'
+  } finally {
+    loading.value = false
+  }
+}
+
+async function add() {
+  const workshopId = parseWorkshopId(form.workshopId)
+  if (!/^\d{1,20}$/.test(workshopId)) {
+    message.warning('请输入工坊 ID（纯数字）或工坊页面链接')
+    return
+  }
+  adding.value = true
+  try {
+    const result = await featuresApi.addWorkshop(props.instanceId, {
+      workshopId,
+      kind: form.kind,
+      name: form.name.trim(),
+      apply: form.apply,
+    })
+    items.value = result.items
+    message.success(result.message || '已添加')
+    form.workshopId = ''
+    form.name = ''
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : '添加失败')
+  } finally {
+    adding.value = false
+  }
+}
+
+function onRemove(item: WorkshopItem) {
+  dialog.warning({
+    title: '移除工坊订阅',
+    content: `确定要移除「${item.name || item.workshopId}」吗？已下载的地图文件不会被删除。`,
+    positiveText: '移除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        items.value = await featuresApi.removeWorkshop(
+          props.instanceId,
+          item.workshopId,
+        )
+        message.success('已移除')
+      } catch (err) {
+        message.error(err instanceof Error ? err.message : '移除失败')
+      }
+    },
+  })
+}
+
+watch(() => props.instanceId, load)
+onMounted(load)
+</script>
+
+<template>
+  <div>
+    <n-text depth="3" style="font-size: 13px; display: block; margin-bottom: 14px">
+      填 Steam 创意工坊地图 ID 或页面链接即可订阅。
+      {{
+        status === 'running'
+          ? '实例运行中，添加后会立即通过 RCON 加载（首次需要下载地图）。'
+          : '实例未运行，添加后会写进启动参数，下次启动时自动加载。'
+      }}
+    </n-text>
+
+    <n-form
+      v-if="canEdit"
+      inline
+      label-placement="left"
+      class="workshop-form"
+      @submit.prevent="add"
+    >
+      <n-form-item label="工坊 ID / 链接">
+        <n-input
+          v-model:value="form.workshopId"
+          placeholder="例如 3070244462 或工坊链接"
+          style="width: 280px"
+          @keyup.enter="add"
+        />
+      </n-form-item>
+      <n-form-item label="类型">
+        <n-select
+          v-model:value="form.kind"
+          :options="kindOptions"
+          style="width: 130px"
+        />
+      </n-form-item>
+      <n-form-item label="备注名">
+        <n-input
+          v-model:value="form.name"
+          placeholder="可选"
+          style="width: 160px"
+          @keyup.enter="add"
+        />
+      </n-form-item>
+      <n-form-item label="立即应用">
+        <n-switch v-model:value="form.apply" />
+      </n-form-item>
+      <n-form-item>
+        <n-button type="primary" :loading="adding" @click="add">
+          <template #icon>
+            <n-icon><add-outline /></n-icon>
+          </template>
+          添加订阅
+        </n-button>
+      </n-form-item>
+    </n-form>
+
+    <n-spin :show="loading">
+      <n-alert v-if="loadError" type="error" :bordered="false">
+        {{ loadError }}
+      </n-alert>
+      <n-empty
+        v-else-if="items.length === 0"
+        description="还没有订阅工坊地图。"
+        style="padding: 32px 0"
+      />
+      <div v-else class="workshop-list">
+        <div v-for="item in items" :key="item.workshopId" class="workshop-row">
+          <n-space align="center" :size="8">
+            <span class="workshop-name">{{ item.name || '未命名地图' }}</span>
+            <n-tag size="small" :bordered="false">
+              {{ item.kind === 'collection' ? '合集' : '地图' }}
+            </n-tag>
+            <a
+              class="mono workshop-id"
+              :href="`https://steamcommunity.com/sharedfiles/filedetails/?id=${item.workshopId}`"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {{ item.workshopId }}
+            </a>
+          </n-space>
+          <n-button
+            v-if="canEdit"
+            size="small"
+            quaternary
+            type="error"
+            @click="onRemove(item)"
+          >
+            <template #icon>
+              <n-icon><trash-outline /></n-icon>
+            </template>
+            移除
+          </n-button>
+        </div>
+      </div>
+    </n-spin>
+  </div>
+</template>
+
+<style scoped>
+.workshop-form {
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.workshop-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.workshop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 4px;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.18);
+}
+
+.workshop-row:last-child {
+  border-bottom: none;
+}
+
+.workshop-name {
+  font-weight: 600;
+}
+
+.workshop-id {
+  font-size: 12.5px;
+  opacity: 0.8;
+}
+</style>

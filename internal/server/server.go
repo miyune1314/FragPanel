@@ -47,6 +47,10 @@ type Server struct {
 	steam      *steamCMDManager
 	pluginMu   sync.Mutex
 	pluginJobs map[string]PluginJob
+	// featuresMu guards load-modify-save cycles of the feature JSON files
+	// (schedules, workshop, shares, plugin versions) and schedFired.
+	featuresMu sync.Mutex
+	schedFired map[string]string
 }
 
 func New(dataDir, initialPassword string) (*Server, string, error) {
@@ -118,13 +122,15 @@ func New(dataDir, initialPassword string) (*Server, string, error) {
 		return nil, "", err
 	}
 	manager.SetManagedSteamCMD(managedPath)
-	return &Server{
+	srv := &Server{
 		manager: manager, store: st, dataDir: st.DataDir(), users: userMap,
 		started: time.Now(), settings: settings,
 		sessionTTL: time.Duration(settings.SessionTtlHours) * time.Hour,
 		sessions:   make(map[string]session), steam: &steamCMDManager{path: managedPath, state: "idle"},
-		pluginJobs: make(map[string]PluginJob),
-	}, generated, nil
+		pluginJobs: make(map[string]PluginJob), schedFired: make(map[string]string),
+	}
+	srv.startScheduler()
+	return srv, generated, nil
 }
 
 func (s *Server) Handler() http.Handler {
@@ -169,6 +175,25 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/instances/{id}/plugins/{name}/enable", s.requireRole(store.RoleOperator, s.enablePlugin))
 	api.HandleFunc("POST /api/instances/{id}/plugins/{name}/disable", s.requireRole(store.RoleOperator, s.disablePlugin))
 	api.HandleFunc("DELETE /api/instances/{id}/plugins/{name}", s.requireRole(store.RoleAdmin, s.deletePlugin))
+	api.HandleFunc("POST /api/instances/{id}/clone", s.requireRole(store.RoleAdmin, s.cloneInstance))
+	api.HandleFunc("GET /api/schedules", s.requireRole(store.RoleViewer, s.listSchedules))
+	api.HandleFunc("POST /api/schedules", s.requireRole(store.RoleOperator, s.createSchedule))
+	api.HandleFunc("PUT /api/schedules/{id}", s.requireRole(store.RoleOperator, s.updateSchedule))
+	api.HandleFunc("DELETE /api/schedules/{id}", s.requireRole(store.RoleOperator, s.deleteSchedule))
+	api.HandleFunc("GET /api/instances/{id}/logs/search", s.requireRole(store.RoleViewer, s.searchLogs))
+	api.HandleFunc("GET /api/instances/{id}/workshop", s.requireRole(store.RoleViewer, s.getWorkshop))
+	api.HandleFunc("POST /api/instances/{id}/workshop", s.requireRole(store.RoleOperator, s.addWorkshop))
+	api.HandleFunc("DELETE /api/instances/{id}/workshop/{workshopId}", s.requireRole(store.RoleOperator, s.deleteWorkshop))
+	api.HandleFunc("GET /api/instances/{id}/plugins/marketplace", s.requireRole(store.RoleViewer, s.getMarketplace))
+	api.HandleFunc("POST /api/instances/{id}/plugins/marketplace/{key}/install", s.requireRole(store.RoleAdmin, s.installMarketplace))
+	api.HandleFunc("PUT /api/instances/{id}/plugins/{name}/update-source", s.requireRole(store.RoleAdmin, s.putPluginUpdateSource))
+	api.HandleFunc("GET /api/instances/{id}/share", s.requireRole(store.RoleViewer, s.getShare))
+	api.HandleFunc("POST /api/instances/{id}/share", s.requireRole(store.RoleOperator, s.createShare))
+	api.HandleFunc("DELETE /api/instances/{id}/share", s.requireRole(store.RoleOperator, s.deleteShare))
+	api.HandleFunc("GET /api/public/status/{token}", s.publicStatus)
+	api.HandleFunc("GET /api/instances/{id}/backup", s.requireRole(store.RoleAdmin, s.getBackup))
+	api.HandleFunc("POST /api/instances/import-backup", s.requireRole(store.RoleAdmin, s.importBackup))
+	api.HandleFunc("POST /api/instances/{id}/restore", s.requireRole(store.RoleAdmin, s.restoreBackup))
 	api.HandleFunc("GET /api/users", s.requireRole(store.RoleAdmin, s.listUsers))
 	api.HandleFunc("POST /api/users", s.requireRole(store.RoleAdmin, s.createUser))
 	api.HandleFunc("PUT /api/users/{username}", s.requireRole(store.RoleAdmin, s.updateUser))
@@ -185,7 +210,7 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
-			if r.URL.Path != "/api/login" && r.URL.Path != "/api/logout" && r.URL.Path != "/api/me" && !s.authenticated(r) {
+			if r.URL.Path != "/api/login" && r.URL.Path != "/api/logout" && r.URL.Path != "/api/me" && !strings.HasPrefix(r.URL.Path, "/api/public/") && !s.authenticated(r) {
 				writeError(w, http.StatusUnauthorized, "unauthorized")
 				return
 			}

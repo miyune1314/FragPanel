@@ -42,6 +42,10 @@ Run `sh install.sh --help` for the full list.
 - Player count and current map via RCON `status`
 - Plugin management: one-click MetaMod and CounterStrikeSharp install,
   plugin upload, enable / disable / delete
+- Instance clone, cron-style scheduled tasks (restart / start / stop /
+  update / RCON), log search, Steam Workshop map subscriptions, plugin
+  marketplace with update reminders, public status share links, and
+  config backup / restore — see [docs/features.md](docs/features.md)
 - Admin settings page: panel name and session lifetime; every user can
   change their own password
 
@@ -188,6 +192,8 @@ If no initial password was configured, find the generated password in the startu
   RCON, plugins, forgotten admin password
 - [真机部署检查清单](docs/real-device-checklist.md) — ordered checklist for
   a first real-server deployment
+- [实例扩展功能](docs/features.md) — clone, scheduled tasks, log search,
+  workshop maps, plugin marketplace, public status share, backup / restore
 - [API contract](docs/api.md)
 
 ## Development

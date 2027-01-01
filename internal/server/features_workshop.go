@@ -1,0 +1,169 @@
+package server
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/zakonet/FragPanel/internal/store"
+)
+
+func validWorkshopID(id string) bool {
+	if len(id) < 1 || len(id) > 20 {
+		return false
+	}
+	for _, c := range id {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func workshopItemsOrEmpty(items []store.WorkshopItem) []store.WorkshopItem {
+	if items == nil {
+		return []store.WorkshopItem{}
+	}
+	return items
+}
+
+func (s *Server) getWorkshop(w http.ResponseWriter, r *http.Request) {
+	item, err := s.manager.Get(r.PathValue("id"))
+	if err != nil {
+		mapManagerError(w, err)
+		return
+	}
+	s.featuresMu.Lock()
+	all, err := s.store.LoadWorkshop()
+	s.featuresMu.Unlock()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": workshopItemsOrEmpty(all[item.ID])})
+}
+
+func (s *Server) addWorkshop(w http.ResponseWriter, r *http.Request) {
+	item, err := s.manager.Get(r.PathValue("id"))
+	if err != nil {
+		mapManagerError(w, err)
+		return
+	}
+	var input struct {
+		WorkshopID string `json:"workshopId"`
+		Kind       string `json:"kind"`
+		Name       string `json:"name"`
+		Apply      *bool  `json:"apply"`
+	}
+	if err := decodeJSON(r, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	input.WorkshopID = strings.TrimSpace(input.WorkshopID)
+	if !validWorkshopID(input.WorkshopID) {
+		writeError(w, http.StatusBadRequest, "workshopId must be 1 to 20 digits")
+		return
+	}
+	kind := strings.TrimSpace(input.Kind)
+	if kind == "" {
+		kind = "map"
+	}
+	if kind != "map" && kind != "collection" {
+		writeError(w, http.StatusBadRequest, "kind must be map or collection")
+		return
+	}
+	apply := input.Apply == nil || *input.Apply
+
+	s.featuresMu.Lock()
+	all, err := s.store.LoadWorkshop()
+	var items []store.WorkshopItem
+	if err == nil {
+		items = all[item.ID]
+		found := false
+		for i := range items {
+			if items[i].WorkshopID == input.WorkshopID {
+				items[i].Kind = kind
+				items[i].Name = input.Name
+				found = true
+				break
+			}
+		}
+		if !found {
+			items = append(items, store.WorkshopItem{
+				WorkshopID: input.WorkshopID, Kind: kind,
+				Name: input.Name, AddedAt: time.Now(),
+			})
+		}
+		all[item.ID] = items
+		err = s.store.SaveWorkshop(all)
+	}
+	s.featuresMu.Unlock()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	applied := false
+	message := ""
+	if apply {
+		flag := "+host_workshop_map"
+		if kind == "collection" {
+			flag = "+host_workshop_collection"
+		}
+		switch item.Status {
+		case "running":
+			command := fmt.Sprintf("%s %s", strings.TrimPrefix(flag, "+"), input.WorkshopID)
+			if _, _, err := s.manager.RCON(item.ID, command); err != nil {
+				message = err.Error()
+			} else {
+				applied = true
+				message = "sent " + command + " via RCON"
+			}
+		case "stopped":
+			args := removeArgPair(item.Args, flag)
+			args = append(args, flag, input.WorkshopID)
+			item.Args = args
+			if _, err := s.manager.Update(item.ID, item); err != nil {
+				message = err.Error()
+			} else {
+				applied = true
+				message = "saved " + flag + " " + input.WorkshopID + " to startup args"
+			}
+		default:
+			message = "instance is " + item.Status + "; workshop item saved but not applied"
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": workshopItemsOrEmpty(items), "applied": applied, "message": message,
+	})
+}
+
+func (s *Server) deleteWorkshop(w http.ResponseWriter, r *http.Request) {
+	item, err := s.manager.Get(r.PathValue("id"))
+	if err != nil {
+		mapManagerError(w, err)
+		return
+	}
+	workshopID := r.PathValue("workshopId")
+	s.featuresMu.Lock()
+	all, err := s.store.LoadWorkshop()
+	var items []store.WorkshopItem
+	if err == nil {
+		kept := make([]store.WorkshopItem, 0, len(all[item.ID]))
+		for _, entry := range all[item.ID] {
+			if entry.WorkshopID != workshopID {
+				kept = append(kept, entry)
+			}
+		}
+		items = kept
+		all[item.ID] = kept
+		err = s.store.SaveWorkshop(all)
+	}
+	s.featuresMu.Unlock()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": workshopItemsOrEmpty(items)})
+}

@@ -50,7 +50,10 @@ const themeOverrides = {
 const route = useRoute()
 const router = useRouter()
 const showChrome = computed(
-  () => authState.authenticated && route.name !== 'login',
+  () =>
+    authState.authenticated &&
+    route.name !== 'login' &&
+    route.name !== 'public-status',
 )
 
 const system = ref<SystemInfo | null>(null)
