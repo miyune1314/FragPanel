@@ -604,8 +604,12 @@ func ParseStatus(output string) Status {
 				}
 				result.Players = &players
 				if strings.Contains(value, "(") && len(nums) >= 2 {
-					max := nums[len(nums)-1]
-					result.MaxPlayers = &max
+					// CS2 reports "(0 max)" while hibernating or
+					// unreserved; that is "unknown", not a real cap,
+					// and rendering it gives a bogus "2 / 0".
+					if max := nums[len(nums)-1]; max > 0 {
+						result.MaxPlayers = &max
+					}
 				}
 			}
 		}
